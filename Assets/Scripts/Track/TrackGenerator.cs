@@ -1,0 +1,2321 @@
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace RacingGame
+{
+    /// <summary>
+    /// Procedurally constructs the entire 3D racing circuit, guardrails, curbs, start gantry,
+    /// boost pads, corner chevrons, grandstands, trees, and horizon mountains from a TrackSpline.
+    /// Loads ONLY the active track's scenery models on demand and frees previous track assets on switch.
+    /// </summary>
+    [RequireComponent(typeof(TrackSpline))]
+    public class TrackGenerator : MonoBehaviour
+    {
+        public const int DefaultNearLayer = 8;
+        public const int DefaultTreeLayer = 9;
+        public const int DefaultBuildingLayer = 10;
+
+        public TrackSpline Spline { get; private set; }
+        public Renderer[] StartLightRenderers { get; private set; }
+        public RaceStarterGirlController StarterGirl { get; private set; }
+        public TrackVisibilityCuller VisibilityCuller { get; private set; }
+        public TrackTheme CurrentTheme { get => _builtTheme; private set => _builtTheme = value; }
+
+        [SerializeField] private TrackTheme _builtTheme = TrackTheme.MountainValley;
+        [SerializeField] private bool _hasBuiltTrack;
+
+        private enum SceneryKind { Grandstand, Building, Skyline, Mountain, Tree }
+
+        private struct OccupiedFootprint
+        {
+            public Vector2 Center;
+            public float Radius;
+            public SceneryKind Kind;
+        }
+
+        private Material _lightOffMat;
+        private Material _lightRedMat;
+        private Material _lightGreenMat;
+        private Material _trackLampMat;
+        private readonly List<Light> _trackLampLights = new List<Light>();
+        private readonly List<GameObject> _audienceCrowdRoots = new List<GameObject>();
+        private readonly List<OccupiedFootprint> _occupiedFootprints = new List<OccupiedFootprint>();
+        private readonly Dictionary<GameObject, Bounds> _boundsCache = new Dictionary<GameObject, Bounds>();
+        private TrackSceneryConfig _activeSceneryConfig;
+        private Coroutine _unloadRoutine;
+        private float _currentLampBlend;
+
+        private void RegisterFootprint(Vector3 worldPos, float radius, SceneryKind kind)
+        {
+            _occupiedFootprints.Add(new OccupiedFootprint
+            {
+                Center = new Vector2(worldPos.x, worldPos.z),
+                Radius = Mathf.Max(0.5f, radius),
+                Kind = kind
+            });
+        }
+
+        private bool OverlapsAnyFootprint(Vector3 worldPos, float radius, float extraPadding = 0f)
+        {
+            Vector2 p = new Vector2(worldPos.x, worldPos.z);
+            for (int i = 0; i < _occupiedFootprints.Count; i++)
+            {
+                var occ = _occupiedFootprints[i];
+                float minDist = occ.Radius + radius + extraPadding;
+                Vector2 d = p - occ.Center;
+                if (d.sqrMagnitude < minDist * minDist)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Clean geographic zoning for Track 3 (Hybrid GP):
+        /// North / Main Straight sector = City Skyscrapers, South / Back-Straight Alpine Pass = Mountains & Pine Forest.
+        /// Prevents buildings, trees, and mountains from stacking on the exact same road segments!
+        /// </summary>
+        private static bool IsHybridCitySector(float normalizedT)
+        {
+            return normalizedT < 0.40f || normalizedT > 0.88f;
+        }
+
+        public static int ResolveSceneryLayer(string layerName, int fallbackLayer)
+        {
+            int idx = LayerMask.NameToLayer(layerName);
+            return (idx >= 0 && idx < 32) ? idx : fallbackLayer;
+        }
+
+        private static void SetLayerRecursively(GameObject root, int layer)
+        {
+            if (root == null || layer < 0 || layer >= 32) return;
+            root.layer = layer;
+            Transform t = root.transform;
+            for (int i = 0; i < t.childCount; i++)
+            {
+                SetLayerRecursively(t.GetChild(i).gameObject, layer);
+            }
+        }
+
+        private static void EnableInstancingOnPrefab(GameObject prefab)
+        {
+            if (prefab == null) return;
+            var renderers = prefab.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                var mats = renderers[i].sharedMaterials;
+                if (mats == null) continue;
+                for (int m = 0; m < mats.Length; m++)
+                {
+                    if (mats[m] != null && !mats[m].enableInstancing)
+                    {
+                        mats[m].enableInstancing = true;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Returns true if a valid track matching the requested theme is already built in the scene
+        /// (allowing startup to reuse a pre-built scene track with zero duplicate generation!).
+        /// </summary>
+        public bool IsTrackReadyForTheme(TrackTheme theme)
+        {
+            if (!_hasBuiltTrack || _builtTheme != theme) return false;
+            var roadObj = transform.Find("RoadSurface");
+            var roadMf = roadObj != null ? roadObj.GetComponent<MeshFilter>() : null;
+            return transform.childCount > 0 && roadMf != null && roadMf.sharedMesh != null;
+        }
+
+        public void EnsureRuntimeBindings()
+        {
+            if (Spline == null) Spline = GetComponent<TrackSpline>();
+            if (Spline == null) Spline = gameObject.AddComponent<TrackSpline>();
+            if (Spline.Samples == null || Spline.Samples.Length == 0)
+                Spline.BuildSamples();
+
+            var roadObj = transform.Find("RoadSurface");
+            var roadMf = roadObj != null ? roadObj.GetComponent<MeshFilter>() : null;
+            if (transform.childCount == 0 || roadMf == null || roadMf.sharedMesh == null)
+            {
+                GenerateTrack();
+                return;
+            }
+
+            _hasBuiltTrack = true;
+
+            var scenery = transform.Find("Scenery");
+            if (_trackLampLights.Count == 0 && scenery != null)
+            {
+                foreach (var l in scenery.GetComponentsInChildren<Light>(true))
+                {
+                    if (l.transform.parent != null && l.transform.parent.name.StartsWith("TrackLamp_"))
+                        _trackLampLights.Add(l);
+                }
+            }
+
+            if (_audienceCrowdRoots.Count == 0 && scenery != null)
+            {
+                foreach (var tr in scenery.GetComponentsInChildren<Transform>(true))
+                {
+                    if (tr.name == "AnimatedCheeringCrowd")
+                        _audienceCrowdRoots.Add(tr.gameObject);
+                }
+            }
+
+            if (_lightOffMat == null)
+                _lightOffMat = MaterialLibrary.CreateLit(new Color(0.15f, 0.15f, 0.15f), 0.1f, 0.5f);
+            if (_lightRedMat == null)
+                _lightRedMat = MaterialLibrary.CreateEmissive(new Color(1f, 0.15f, 0.1f), new Color(3f, 0.2f, 0.1f), 0.8f);
+            if (_lightGreenMat == null)
+                _lightGreenMat = MaterialLibrary.CreateEmissive(new Color(0.15f, 1f, 0.3f), new Color(0.2f, 3f, 0.4f), 0.8f);
+
+            if (StartLightRenderers == null || StartLightRenderers.Length == 0)
+            {
+                var found = new Renderer[3];
+                var gantry = transform.Find("StartFinishGantry");
+                if (gantry != null)
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var bulb = gantry.Find($"StartLight_{i}");
+                        if (bulb != null) found[i] = bulb.GetComponent<Renderer>();
+                    }
+                }
+                StartLightRenderers = found;
+            }
+
+            if (StarterGirl == null)
+            {
+                StarterGirl = GetComponentInChildren<RaceStarterGirlController>(true);
+            }
+
+            EnsureVisibilityCuller();
+            VisibilityCuller.RebuildFromHierarchy(transform);
+        }
+
+        private void EnsureVisibilityCuller()
+        {
+            if (VisibilityCuller == null) VisibilityCuller = GetComponent<TrackVisibilityCuller>();
+            if (VisibilityCuller == null) VisibilityCuller = gameObject.AddComponent<TrackVisibilityCuller>();
+        }
+
+        private static Transform GetOrCreateSpatialChunk(
+            Transform parent, Vector3 worldPos, Dictionary<Vector2Int, Transform> chunks, float cellSize = 140f)
+        {
+            Vector2Int key = new Vector2Int(
+                Mathf.FloorToInt(worldPos.x / cellSize),
+                Mathf.FloorToInt(worldPos.z / cellSize));
+
+            if (!chunks.TryGetValue(key, out Transform chunk))
+            {
+                var chunkGo = new GameObject($"Chunk_{key.x}_{key.y}");
+                chunkGo.transform.SetParent(parent, false);
+                chunk = chunkGo.transform;
+                chunks[key] = chunk;
+            }
+            return chunk;
+        }
+
+        private static void CombineSpatialChunksAtRuntime(Dictionary<Vector2Int, Transform> chunks)
+        {
+            if (!Application.isPlaying) return;
+            foreach (var kv in chunks)
+            {
+                if (kv.Value != null)
+                    StaticBatchingUtility.Combine(kv.Value.gameObject);
+            }
+        }
+
+        public void GenerateTrack(TrackPreset preset)
+        {
+            Spline = GetComponent<TrackSpline>();
+            if (Spline == null) Spline = gameObject.AddComponent<TrackSpline>();
+
+            if (preset != null)
+            {
+                CurrentTheme = preset.Theme;
+                Spline.ApplyPreset(preset);
+            }
+            GenerateTrack(CurrentTheme);
+        }
+
+        public void GenerateTrack()
+        {
+            GenerateTrack(CurrentTheme);
+        }
+
+        public void GenerateTrack(TrackTheme theme)
+        {
+            bool hadPreviousTrack = transform.childCount > 0;
+            CurrentTheme = theme;
+            Spline = GetComponent<TrackSpline>();
+            if (Spline == null) Spline = gameObject.AddComponent<TrackSpline>();
+            Spline.BuildSamples();
+
+            // Clear & detach previous generated children immediately so transform.Find & colliders never touch old objects
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                var child = transform.GetChild(i).gameObject;
+                if (Application.isPlaying)
+                {
+                    child.SetActive(false);
+                    child.transform.SetParent(null, false);
+                    Destroy(child);
+                }
+                else
+                {
+                    DestroyImmediate(child);
+                }
+            }
+            StartLightRenderers = null;
+            StarterGirl = null;
+            _trackLampLights.Clear();
+            _audienceCrowdRoots.Clear();
+            _occupiedFootprints.Clear();
+            _boundsCache.Clear();
+            _activeSceneryConfig = null;
+            _trackLampMat = null;
+
+            PhysicsMaterial roadPhysMat = new PhysicsMaterial("RoadPhysics")
+            {
+                dynamicFriction = 0.05f,
+                staticFriction = 0.05f,
+                bounciness = 0f,
+                frictionCombine = PhysicsMaterialCombine.Minimum,
+                bounceCombine = PhysicsMaterialCombine.Minimum
+            };
+
+            PhysicsMaterial wallPhysMat = new PhysicsMaterial("WallPhysics")
+            {
+                dynamicFriction = 0.02f,
+                staticFriction = 0.02f,
+                bounciness = 0.12f,
+                frictionCombine = PhysicsMaterialCombine.Minimum,
+                bounceCombine = PhysicsMaterialCombine.Average
+            };
+
+            // Load ONLY the selected track's scenery config (never all 380MB of models at once!)
+            _activeSceneryConfig = LoadThemeSceneryConfig(CurrentTheme);
+
+            BuildGroundPlane();
+            BuildRoadAndCurbs(roadPhysMat);
+            BuildEmbankments();
+            BuildGuardrails(wallPhysMat);
+            BuildStartFinishGantry();
+            BuildBoostPads();
+            BuildCornerChevrons();
+            BuildScenery();
+
+            // Drop temporary references so previous track prefabs can be cleanly unloaded from RAM/VRAM
+            _activeSceneryConfig = null;
+            _boundsCache.Clear();
+            _occupiedFootprints.Clear();
+            _hasBuiltTrack = true;
+
+            // Index all purely-visual scenery chunks & landmarks for live driving frustum/distance culling!
+            EnsureVisibilityCuller();
+            VisibilityCuller.RebuildFromHierarchy(transform);
+
+            if (Application.isPlaying && hadPreviousTrack)
+            {
+                if (_unloadRoutine != null) StopCoroutine(_unloadRoutine);
+                _unloadRoutine = StartCoroutine(UnloadUnusedTrackAssetsNextFrame());
+            }
+        }
+
+        private static TrackSceneryConfig LoadThemeSceneryConfig(TrackTheme theme)
+        {
+            string resName = TrackSceneryConfig.GetResourceNameForTheme(theme);
+            var cfg = Resources.Load<TrackSceneryConfig>(resName);
+            if (cfg == null)
+            {
+                // Graceful fallback if legacy monolithic asset still exists
+                cfg = Resources.Load<TrackSceneryConfig>("TrackSceneryConfig");
+            }
+            return cfg;
+        }
+
+        private IEnumerator UnloadUnusedTrackAssetsNextFrame()
+        {
+            // Wait one frame for Destroy()'d previous track GameObjects to flush before releasing VRAM/RAM
+            yield return null;
+            yield return Resources.UnloadUnusedAssets();
+            _unloadRoutine = null;
+        }
+
+        private void BuildGroundPlane()
+        {
+            ComputeTrackXZBounds(out Vector3 center, out _, out _, out _);
+
+            var ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            ground.name = "GroundTerrain";
+            ground.transform.SetParent(transform, false);
+            ground.transform.position = new Vector3(center.x, -0.02f, center.z);
+            ground.transform.localScale = new Vector3(440f, 1f, 440f);
+            ground.GetComponent<Renderer>().sharedMaterial = (CurrentTheme == TrackTheme.MetroCity)
+                ? MaterialLibrary.CreateCityGroundMaterial()
+                : MaterialLibrary.CreateGrassMaterial();
+        }
+
+        public void ComputeTrackXZBounds(out Vector3 center, out float maxHalfExtent, out Vector2 minXZ, out Vector2 maxXZ)
+        {
+            var samples = Spline != null ? Spline.Samples : null;
+            if (samples == null || samples.Length == 0)
+            {
+                center = new Vector3(260f, 0f, 40f);
+                maxHalfExtent = 450f;
+                minXZ = new Vector2(-20f, -400f);
+                maxXZ = new Vector2(540f, 480f);
+                return;
+            }
+
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                Vector3 p = samples[i].Position;
+                if (p.x < minX) minX = p.x;
+                if (p.x > maxX) maxX = p.x;
+                if (p.z < minZ) minZ = p.z;
+                if (p.z > maxZ) maxZ = p.z;
+            }
+
+            minXZ = new Vector2(minX, minZ);
+            maxXZ = new Vector2(maxX, maxZ);
+            center = new Vector3((minX + maxX) * 0.5f, 0f, (minZ + maxZ) * 0.5f);
+            maxHalfExtent = Mathf.Max((maxX - minX) * 0.5f, (maxZ - minZ) * 0.5f);
+        }
+
+        public void SetTrackLampsBrightness(float nightOrDuskBlend)
+        {
+            float b = Mathf.Clamp01(nightOrDuskBlend);
+            _currentLampBlend = b;
+            if (_trackLampMat != null && _trackLampMat.HasProperty("_EmissionColor"))
+            {
+                Color em = Color.Lerp(new Color(0.55f, 0.52f, 0.45f), new Color(3.6f, 3.0f, 2.0f), b);
+                _trackLampMat.SetColor("_EmissionColor", em);
+            }
+
+            bool active = b > 0.08f;
+            float intensity = Mathf.Lerp(0f, 34f, b);
+            for (int i = 0; i < _trackLampLights.Count; i++)
+            {
+                var l = _trackLampLights[i];
+                if (l == null) continue;
+                if (!active)
+                {
+                    l.enabled = false;
+                }
+                else
+                {
+                    l.intensity = intensity;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Proximity-culls streetlamp PointLights at Sunset/Night so only lamps near Player 1 / Player 2
+        /// cost GPU shading — preventing frame drops across dual-monitor cameras while keeping full road lighting!
+        /// </summary>
+        public void UpdateNearbyTrackLamps(Vector3 p1Pos, Vector3 p2Pos, bool hasP2, float cullRadius = 155f)
+        {
+            bool lampsOn = _currentLampBlend > 0.08f;
+            float rSqr = cullRadius * cullRadius;
+            float intensity = Mathf.Lerp(0f, 34f, _currentLampBlend);
+
+            for (int i = 0; i < _trackLampLights.Count; i++)
+            {
+                var l = _trackLampLights[i];
+                if (l == null) continue;
+
+                if (!lampsOn)
+                {
+                    if (l.enabled) l.enabled = false;
+                    continue;
+                }
+
+                Vector3 lp = l.transform.position;
+                Vector3 d1 = lp - p1Pos; d1.y = 0f;
+                bool near = d1.sqrMagnitude <= rSqr;
+                if (!near && hasP2)
+                {
+                    Vector3 d2 = lp - p2Pos; d2.y = 0f;
+                    near = d2.sqrMagnitude <= rSqr;
+                }
+
+                if (l.enabled != near) l.enabled = near;
+                if (near) l.intensity = intensity;
+            }
+        }
+
+        /// <summary>
+        /// Proximity-culls the 178 animated grandstand fans (SkinnedMeshRenderers) whenever both players
+        /// are far from the starting straight, eliminating expensive offscreen skeletal skinning every frame!
+        /// </summary>
+        public void UpdateNearbyAudienceCrowds(Vector3 p1Pos, Vector3 p2Pos, bool hasP2, float cullRadius = 185f)
+        {
+            if (_audienceCrowdRoots.Count == 0) return;
+            float rSqr = cullRadius * cullRadius;
+
+            for (int i = 0; i < _audienceCrowdRoots.Count; i++)
+            {
+                GameObject crowd = _audienceCrowdRoots[i];
+                if (crowd == null) continue;
+
+                Vector3 cp = crowd.transform.position;
+                Vector3 d1 = cp - p1Pos; d1.y = 0f;
+                bool near = d1.sqrMagnitude <= rSqr;
+                if (!near && hasP2)
+                {
+                    Vector3 d2 = cp - p2Pos; d2.y = 0f;
+                    near = d2.sqrMagnitude <= rSqr;
+                }
+
+                if (crowd.activeSelf != near)
+                {
+                    crowd.SetActive(near);
+                    if (near && Application.isPlaying)
+                    {
+                        foreach (var anim in crowd.GetComponentsInChildren<Animation>(true))
+                        {
+                            if (!anim.isPlaying) anim.Play();
+                        }
+                    }
+                }
+            }
+        }
+
+        private void BuildRoadAndCurbs(PhysicsMaterial roadPhysMat)
+        {
+            var samples = Spline.Samples;
+            int n = samples.Length;
+            float halfRoad = Spline.RoadWidth * 0.5f;
+            float curbW = Spline.CurbWidth;
+
+            // --- Asphalt Road Mesh ---
+            var roadVerts = new Vector3[(n + 1) * 2];
+            var roadUVs = new Vector2[(n + 1) * 2];
+            var roadTris = new int[n * 6];
+
+            float uvTileLen = 12f;
+            for (int i = 0; i <= n; i++)
+            {
+                TrackSample s = samples[i % n];
+                float dist = (i == n) ? Spline.TotalLength : s.Distance;
+                int vIdx = i * 2;
+                roadVerts[vIdx] = s.Position - s.Right * halfRoad;
+                roadVerts[vIdx + 1] = s.Position + s.Right * halfRoad;
+                roadUVs[vIdx] = new Vector2(0f, dist / uvTileLen);
+                roadUVs[vIdx + 1] = new Vector2(1f, dist / uvTileLen);
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int v = i * 2;
+                int t = i * 6;
+                roadTris[t] = v;
+                roadTris[t + 1] = v + 2;
+                roadTris[t + 2] = v + 1;
+
+                roadTris[t + 3] = v + 1;
+                roadTris[t + 4] = v + 2;
+                roadTris[t + 5] = v + 3;
+            }
+
+            CreateMeshObject("RoadSurface", roadVerts, roadUVs, roadTris,
+                MaterialLibrary.CreateRoadMaterial(), true, roadPhysMat);
+
+            // --- Left & Right Road Borders ---
+            // Show red-and-white GP racing curbs ONLY on Track 3 (HybridCircuit).
+            // Track 1 (Mountain) & Track 2 (City) use clean natural/urban shoulder edges with NO red curbs!
+            if (CurrentTheme == TrackTheme.HybridCircuit)
+            {
+                Material curbMat = MaterialLibrary.CreateCurbMaterial();
+                BuildRibbon("LeftCurb", -(halfRoad + curbW), -halfRoad, 0.04f, 0.015f, 4.5f, curbMat, true, roadPhysMat);
+                BuildRibbon("RightCurb", halfRoad, halfRoad + curbW, 0.015f, 0.04f, 4.5f, curbMat, true, roadPhysMat);
+            }
+            else
+            {
+                Material cleanEdgeMat = (CurrentTheme == TrackTheme.MetroCity)
+                    ? MaterialLibrary.CreateLit(new Color(0.36f, 0.38f, 0.41f), 0.02f, 0.20f)
+                    : MaterialLibrary.CreateLit(new Color(0.24f, 0.26f, 0.24f), 0.0f, 0.14f);
+                BuildRibbon("LeftShoulderEdge", -(halfRoad + curbW), -halfRoad, 0.02f, 0.008f, 6.0f, cleanEdgeMat, true, roadPhysMat);
+                BuildRibbon("RightShoulderEdge", halfRoad, halfRoad + curbW, 0.008f, 0.02f, 6.0f, cleanEdgeMat, true, roadPhysMat);
+            }
+        }
+
+        private void BuildEmbankments()
+        {
+            var samples = Spline.Samples;
+            int n = samples.Length;
+            float innerOff = Spline.RoadWidth * 0.5f + Spline.CurbWidth;
+            float outerOff = innerOff + Spline.ShoulderWidth + 5.5f;
+
+            Material shoulderMat = MaterialLibrary.CreateLit(new Color(0.28f, 0.30f, 0.27f), 0f, 0.15f);
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                var verts = new Vector3[(n + 1) * 2];
+                var uvs = new Vector2[(n + 1) * 2];
+                var tris = new int[n * 6];
+
+                for (int i = 0; i <= n; i++)
+                {
+                    TrackSample s = samples[i % n];
+                    float dist = (i == n) ? Spline.TotalLength : s.Distance;
+
+                    Vector3 pInner = s.Position + s.Right * (side * innerOff) + Vector3.up * 0.02f;
+                    Vector3 pOuter = s.Position + s.Right * (side * outerOff);
+                    pOuter.y = -0.15f;
+
+                    int vIdx = i * 2;
+                    if (side < 0)
+                    {
+                        verts[vIdx] = pOuter;
+                        verts[vIdx + 1] = pInner;
+                    }
+                    else
+                    {
+                        verts[vIdx] = pInner;
+                        verts[vIdx + 1] = pOuter;
+                    }
+                    uvs[vIdx] = new Vector2(0f, dist * 0.1f);
+                    uvs[vIdx + 1] = new Vector2(1f, dist * 0.1f);
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    int v = i * 2;
+                    int t = i * 6;
+                    tris[t] = v;
+                    tris[t + 1] = v + 2;
+                    tris[t + 2] = v + 1;
+                    tris[t + 3] = v + 1;
+                    tris[t + 4] = v + 2;
+                    tris[t + 5] = v + 3;
+                }
+
+                CreateMeshObject(side < 0 ? "LeftEmbankment" : "RightEmbankment",
+                    verts, uvs, tris, shoulderMat, true, null);
+            }
+        }
+
+        private void BuildGuardrails(PhysicsMaterial wallPhysMat)
+        {
+            var samples = Spline.Samples;
+            int n = samples.Length;
+            float railOffset = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 1.35f;
+            float railThickness = 0.55f;
+            float railHeight = 1.45f;
+
+            Material railMat = MaterialLibrary.CreateLit(new Color(0.76f, 0.78f, 0.82f), 0.45f, 0.55f);
+            Material accentStripeMat = MaterialLibrary.CreateEmissive(
+                new Color(0.95f, 0.22f, 0.18f), new Color(0.35f, 0.05f, 0.04f), 0.4f);
+
+            // Show visible GP barrier wall + red top safety line ONLY on Track 3 (HybridCircuit).
+            // Track 1 (Mountain) & Track 2 (City) keep invisible physics walls so cars stay on-track cleanly!
+            bool showVisibleBarrierAndRedLine = (CurrentTheme == TrackTheme.HybridCircuit);
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                // Solid extruded box profile along spline (3 visible faces: inner, top, outer)
+                var verts = new List<Vector3>();
+                var uvs = new List<Vector2>();
+                var tris = new List<int>();
+
+                float innerR = side * railOffset;
+                float outerR = side * (railOffset + railThickness);
+
+                // Keep consistent left-to-right ordering of (a, b) where a is left-most and b is right-most
+                float leftOff = Mathf.Min(innerR, outerR);
+                float rightOff = Mathf.Max(innerR, outerR);
+
+                for (int i = 0; i < n; i++)
+                {
+                    TrackSample s0 = samples[i];
+                    TrackSample s1 = samples[(i + 1) % n];
+
+                    Vector3 bl0 = s0.Position + s0.Right * leftOff + Vector3.down * 0.4f;
+                    Vector3 br0 = s0.Position + s0.Right * rightOff + Vector3.down * 0.4f;
+                    Vector3 tl0 = s0.Position + s0.Right * leftOff + Vector3.up * railHeight;
+                    Vector3 tr0 = s0.Position + s0.Right * rightOff + Vector3.up * railHeight;
+
+                    Vector3 bl1 = s1.Position + s1.Right * leftOff + Vector3.down * 0.4f;
+                    Vector3 br1 = s1.Position + s1.Right * rightOff + Vector3.down * 0.4f;
+                    Vector3 tl1 = s1.Position + s1.Right * leftOff + Vector3.up * railHeight;
+                    Vector3 tr1 = s1.Position + s1.Right * rightOff + Vector3.up * railHeight;
+
+                    // Top face (+Y)
+                    AddQuad(verts, uvs, tris, tl0, tl1, tr1, tr0);
+                    // Right face (+Right)
+                    AddQuad(verts, uvs, tris, tr0, tr1, br1, br0);
+                    // Left face (-Right)
+                    AddQuad(verts, uvs, tris, bl0, bl1, tl1, tl0);
+                }
+
+                if (showVisibleBarrierAndRedLine)
+                {
+                    CreateMeshObject(side < 0 ? "LeftGuardrail" : "RightGuardrail",
+                        verts.ToArray(), uvs.ToArray(), tris.ToArray(), railMat, true, wallPhysMat);
+
+                    // Top red safety trim bar (Track 3 Hybrid GP only!)
+                    BuildRibbon(side < 0 ? "LeftRailTrim" : "RightRailTrim",
+                        leftOff, rightOff, railHeight + 0.03f, railHeight + 0.03f, 8f, accentStripeMat, false, null);
+                }
+                else
+                {
+                    // Invisible boundary collider so cars stay safely inside the road without red barrier lines
+                    CreateColliderOnlyMeshObject(side < 0 ? "LeftTrackBoundary" : "RightTrackBoundary",
+                        verts.ToArray(), tris.ToArray(), wallPhysMat);
+                }
+            }
+        }
+
+        private void CreateColliderOnlyMeshObject(string objName, Vector3[] verts, int[] tris, PhysicsMaterial physMat)
+        {
+            var go = new GameObject(objName);
+            go.transform.SetParent(transform, false);
+
+            var mesh = new Mesh { name = objName + "_ColliderMesh" };
+            if (verts.Length > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = verts;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+
+            var mc = go.AddComponent<MeshCollider>();
+            mc.sharedMesh = mesh;
+            if (physMat != null) mc.sharedMaterial = physMat;
+        }
+
+        private void AddQuad(List<Vector3> verts, List<Vector2> uvs, List<int> tris,
+            Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            int idx = verts.Count;
+            verts.Add(a); verts.Add(b); verts.Add(c); verts.Add(d);
+            uvs.Add(new Vector2(0, 0)); uvs.Add(new Vector2(0, 1));
+            uvs.Add(new Vector2(1, 1)); uvs.Add(new Vector2(1, 0));
+
+            tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+            tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 3);
+        }
+
+        private void BuildRibbon(string objName, float leftOffset, float rightOffset,
+            float leftYOffset, float rightYOffset, float uvTileLen, Material mat,
+            bool addCollider, PhysicsMaterial physMat)
+        {
+            var samples = Spline.Samples;
+            int n = samples.Length;
+
+            var verts = new Vector3[(n + 1) * 2];
+            var uvs = new Vector2[(n + 1) * 2];
+            var tris = new int[n * 6];
+
+            for (int i = 0; i <= n; i++)
+            {
+                TrackSample s = samples[i % n];
+                float dist = (i == n) ? Spline.TotalLength : s.Distance;
+                int vIdx = i * 2;
+                verts[vIdx] = s.Position + s.Right * leftOffset + Vector3.up * leftYOffset;
+                verts[vIdx + 1] = s.Position + s.Right * rightOffset + Vector3.up * rightYOffset;
+                uvs[vIdx] = new Vector2(0f, dist / uvTileLen);
+                uvs[vIdx + 1] = new Vector2(1f, dist / uvTileLen);
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int v = i * 2;
+                int t = i * 6;
+                tris[t] = v;
+                tris[t + 1] = v + 2;
+                tris[t + 2] = v + 1;
+                tris[t + 3] = v + 1;
+                tris[t + 4] = v + 2;
+                tris[t + 5] = v + 3;
+            }
+
+            CreateMeshObject(objName, verts, uvs, tris, mat, addCollider, physMat);
+        }
+
+        private GameObject CreateMeshObject(string objName, Vector3[] verts, Vector2[] uvs, int[] tris,
+            Material mat, bool addCollider, PhysicsMaterial physMat)
+        {
+            var go = new GameObject(objName);
+            go.transform.SetParent(transform, false);
+
+            var mesh = new Mesh { name = objName + "_Mesh" };
+            if (verts.Length > 65000)
+                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+
+            var mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+
+            if (addCollider)
+            {
+                var mc = go.AddComponent<MeshCollider>();
+                mc.sharedMesh = mesh;
+                if (physMat != null) mc.sharedMaterial = physMat;
+            }
+
+            return go;
+        }
+
+        private void BuildStartFinishGantry()
+        {
+            TrackSample start = Spline.GetSampleAtDistance(0f);
+            var gantryRoot = new GameObject("StartFinishGantry");
+            gantryRoot.transform.SetParent(transform, false);
+            gantryRoot.transform.position = start.Position;
+            gantryRoot.transform.rotation = Quaternion.LookRotation(start.Forward, Vector3.up);
+
+            float span = Spline.RoadWidth + Spline.CurbWidth * 2f + 2.4f;
+            float height = 8.2f;
+
+            Material darkSteel = MaterialLibrary.CreateLit(new Color(0.14f, 0.16f, 0.2f), 0.6f, 0.5f);
+            Material checkerMat = MaterialLibrary.CreateCheckerMaterial(16, 2);
+
+            // Checkered ground strip on road
+            var strip = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            strip.name = "FinishLineStrip";
+            strip.transform.SetParent(gantryRoot.transform, false);
+            strip.transform.localPosition = new Vector3(0f, 0.035f, 0f);
+            strip.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            strip.transform.localScale = new Vector3(Spline.RoadWidth, 2.8f, 1f);
+            DestroyCollider(strip);
+            strip.GetComponent<Renderer>().sharedMaterial = checkerMat;
+
+            // Left & Right Pillars
+            for (int side = -1; side <= 1; side += 2)
+            {
+                var pillar = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                pillar.name = side < 0 ? "LeftPillar" : "RightPillar";
+                pillar.transform.SetParent(gantryRoot.transform, false);
+                pillar.transform.localPosition = new Vector3(side * (span * 0.5f), height * 0.5f, 0f);
+                pillar.transform.localScale = new Vector3(1.1f, height, 1.4f);
+                pillar.GetComponent<Renderer>().sharedMaterial = darkSteel;
+            }
+
+            // Overhead Banner
+            var banner = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            banner.name = "GantryBanner";
+            banner.transform.SetParent(gantryRoot.transform, false);
+            banner.transform.localPosition = new Vector3(0f, height - 0.6f, 0f);
+            banner.transform.localScale = new Vector3(span + 1.2f, 2.2f, 1.0f);
+            banner.GetComponent<Renderer>().sharedMaterial = checkerMat;
+
+            // Light Housing Box
+            var lightBox = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            lightBox.name = "StartLightHousing";
+            lightBox.transform.SetParent(gantryRoot.transform, false);
+            lightBox.transform.localPosition = new Vector3(0f, height - 2.3f, -0.45f);
+            lightBox.transform.localScale = new Vector3(6.2f, 1.3f, 0.5f);
+            lightBox.GetComponent<Renderer>().sharedMaterial = darkSteel;
+            DestroyCollider(lightBox);
+
+            // 3 Race Start Lights
+            _lightOffMat = MaterialLibrary.CreateLit(new Color(0.15f, 0.15f, 0.15f), 0.1f, 0.5f);
+            _lightRedMat = MaterialLibrary.CreateEmissive(new Color(1f, 0.15f, 0.1f), new Color(3f, 0.2f, 0.1f), 0.8f);
+            _lightGreenMat = MaterialLibrary.CreateEmissive(new Color(0.15f, 1f, 0.3f), new Color(0.2f, 3f, 0.4f), 0.8f);
+
+            StartLightRenderers = new Renderer[3];
+            for (int i = 0; i < 3; i++)
+            {
+                var bulb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                bulb.name = $"StartLight_{i}";
+                bulb.transform.SetParent(gantryRoot.transform, false);
+                bulb.transform.localPosition = new Vector3((i - 1) * 1.85f, height - 2.3f, -0.78f);
+                bulb.transform.localScale = Vector3.one * 0.85f;
+                DestroyCollider(bulb);
+                var r = bulb.GetComponent<Renderer>();
+                r.sharedMaterial = _lightOffMat;
+                StartLightRenderers[i] = r;
+            }
+        }
+
+        public void SetStartLights(int litRedCount, bool allGreen)
+        {
+            if (StartLightRenderers == null) return;
+            for (int i = 0; i < StartLightRenderers.Length; i++)
+            {
+                if (StartLightRenderers[i] == null) continue;
+                if (allGreen)
+                    StartLightRenderers[i].sharedMaterial = _lightGreenMat;
+                else if (i < litRedCount)
+                    StartLightRenderers[i].sharedMaterial = _lightRedMat;
+                else
+                    StartLightRenderers[i].sharedMaterial = _lightOffMat;
+            }
+        }
+
+        private void BuildBoostPads()
+        {
+            var parent = new GameObject("BoostPads");
+            parent.transform.SetParent(transform, false);
+
+            Material arrowMat = MaterialLibrary.CreateBoostArrowMaterial();
+            Mesh arrowMesh = MaterialLibrary.ChevronArrowMesh;
+            float[] normalizedPositions = { 0.06f, 0.19f, 0.32f, 0.45f, 0.58f, 0.71f, 0.83f, 0.93f };
+            float[] lateralOffsets = { 0f, -2.5f, 2.4f, -2.0f, 0f, 2.5f, -2.2f, 0f };
+            float[] arrowOffsetsZ = { -2.475f, -0.825f, 0.825f, 2.475f };
+
+            for (int i = 0; i < normalizedPositions.Length; i++)
+            {
+                TrackSample s = Spline.GetSampleAtNormalizedT(normalizedPositions[i]);
+                var pad = new GameObject($"BoostPad_{i}");
+                pad.transform.SetParent(parent.transform, false);
+                pad.transform.position = s.Position + s.Right * lateralOffsets[i] + s.Up * 0.07f;
+                pad.transform.rotation = Quaternion.LookRotation(s.Forward, s.Up);
+
+                // 4 razor-sharp 3D chevron arrow meshes floating directly over the asphalt (zero background box!)
+                for (int a = 0; a < arrowOffsetsZ.Length; a++)
+                {
+                    var arrow = new GameObject($"Arrow_{a}");
+                    arrow.transform.SetParent(pad.transform, false);
+                    arrow.transform.localPosition = new Vector3(0f, 0f, arrowOffsetsZ[a]);
+                    arrow.transform.localRotation = Quaternion.identity;
+                    arrow.transform.localScale = Vector3.one;
+
+                    var mf = arrow.AddComponent<MeshFilter>();
+                    mf.sharedMesh = arrowMesh;
+                    var mr = arrow.AddComponent<MeshRenderer>();
+                    mr.sharedMaterial = arrowMat;
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mr.receiveShadows = false;
+                }
+
+                var trigger = pad.AddComponent<BoxCollider>();
+                trigger.isTrigger = true;
+                trigger.size = new Vector3(4.4f, 2.2f, 8.5f);
+                trigger.center = new Vector3(0f, 1.0f, 0f);
+
+                pad.AddComponent<BoostPad>();
+            }
+        }
+
+        private void BuildCornerChevrons()
+        {
+            var parent = new GameObject("CornerChevrons");
+            parent.transform.SetParent(transform, false);
+
+            Material boardMat = MaterialLibrary.CreateEmissive(
+                new Color(1f, 0.78f, 0.05f), new Color(1.1f, 0.75f, 0.02f), 0.4f);
+            Material postMat = MaterialLibrary.CreateLit(new Color(0.2f, 0.22f, 0.25f), 0.5f, 0.4f);
+
+            float outsideOffset = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.6f;
+            var chunks = new Dictionary<Vector2Int, Transform>();
+
+            for (int i = 0; i < Spline.SampleCount; i += 5)
+            {
+                TrackSample s = Spline.Samples[i];
+                if (Mathf.Abs(s.Curvature) < 0.0082f) continue;
+
+                // Place chevron on the OUTSIDE of the bend
+                float side = s.Curvature > 0f ? -1f : 1f;
+                Vector3 pos = s.Position + s.Right * (side * outsideOffset);
+
+                Transform chunk = GetOrCreateSpatialChunk(parent.transform, pos, chunks, 140f);
+                var sign = new GameObject($"Chevron_{i}");
+                sign.transform.SetParent(chunk, false);
+                sign.transform.position = pos;
+                sign.transform.rotation = Quaternion.LookRotation(-s.Forward, Vector3.up);
+
+                var post = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                post.transform.SetParent(sign.transform, false);
+                post.transform.localPosition = new Vector3(0f, 1.4f, 0f);
+                post.transform.localScale = new Vector3(0.2f, 1.4f, 0.2f);
+                var postMr = post.GetComponent<Renderer>();
+                postMr.sharedMaterial = postMat;
+                postMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                DestroyCollider(post);
+
+                var panel = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                panel.transform.SetParent(sign.transform, false);
+                panel.transform.localPosition = new Vector3(0f, 2.5f, 0f);
+                panel.transform.localScale = new Vector3(2.2f, 1.15f, 0.18f);
+                var panelMr = panel.GetComponent<Renderer>();
+                panelMr.sharedMaterial = boardMat;
+                panelMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                DestroyCollider(panel);
+            }
+
+            SetLayerRecursively(parent, ResolveSceneryLayer("SceneryNear", DefaultNearLayer));
+            CombineSpatialChunksAtRuntime(chunks);
+        }
+
+        private void BuildScenery()
+        {
+            _occupiedFootprints.Clear();
+
+            var sceneryRoot = new GameObject("Scenery");
+            sceneryRoot.transform.SetParent(transform, false);
+
+            BuildTracksideLights(sceneryRoot.transform);
+            bool builtRealisticAudience = BuildTracksideAudience(sceneryRoot.transform);
+            if (!builtRealisticAudience)
+            {
+                BuildGrandstands(sceneryRoot.transform);
+            }
+            BuildRaceStarterGirl(sceneryRoot.transform);
+
+            if (CurrentTheme == TrackTheme.MountainValley)
+            {
+                // TRACK 1: Place large alpine peaks FIRST -> outer horizon -> pine trees LAST in clean meadows!
+                BuildNearTrackMountains(sceneryRoot.transform);
+                BuildHorizonMountains(sceneryRoot.transform);
+                BuildTrees(sceneryRoot.transform);
+            }
+            else if (CurrentTheme == TrackTheme.MetroCity)
+            {
+                // TRACK 2: Place clean non-overlapping roadside skyscrapers FIRST -> outer downtown skyline!
+                BuildRoadsideCityBuildings(sceneryRoot.transform);
+                BuildBackgroundCitySkyline(sceneryRoot.transform);
+            }
+            else
+            {
+                // TRACK 3 (Hybrid GP): Geographic two-zone layout (City North/Start vs Alpine South/East)
+                // Place large landmarks & buildings FIRST -> non-overlapping mountains -> horizon -> trees LAST!
+                BuildRoadsideCityBuildings(sceneryRoot.transform);
+                BuildBackgroundCitySkyline(sceneryRoot.transform);
+                BuildNearTrackMountains(sceneryRoot.transform);
+                BuildHorizonMountains(sceneryRoot.transform);
+                BuildTrees(sceneryRoot.transform);
+            }
+        }
+
+        private void BuildGrandstands(Transform parent)
+        {
+            Material concreteMat = MaterialLibrary.CreateLit(new Color(0.68f, 0.70f, 0.74f), 0.05f, 0.25f);
+            Material roofMat = MaterialLibrary.CreateLit(new Color(0.88f, 0.18f, 0.2f), 0.2f, 0.45f);
+            Material seatMat = MaterialLibrary.CreateLit(new Color(0.16f, 0.32f, 0.65f), 0.1f, 0.35f);
+
+            TrackSample start = Spline.GetSampleAtDistance(0f);
+            float distFromCenter = Spline.RoadWidth * 0.5f + 24.5f;
+
+            for (int idx = 0; idx < 2; idx++)
+            {
+                float zOff = (idx == 0) ? -14f : 34f;
+                var stand = new GameObject($"Grandstand_{idx}");
+                stand.transform.SetParent(parent, false);
+                stand.transform.position = start.Position - start.Right * distFromCenter + start.Forward * zOff;
+                stand.transform.rotation = Quaternion.LookRotation(start.Right, Vector3.up);
+                RegisterFootprint(stand.transform.position, 24f, SceneryKind.Grandstand);
+
+                // Tiered bleachers
+                for (int tier = 0; tier < 4; tier++)
+                {
+                    var row = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    row.transform.SetParent(stand.transform, false);
+                    row.transform.localPosition = new Vector3(0f, 1.0f + tier * 1.15f, -tier * 1.6f);
+                    row.transform.localScale = new Vector3(36f, 1.1f, 1.8f);
+                    row.GetComponent<Renderer>().sharedMaterial = (tier % 2 == 0) ? seatMat : concreteMat;
+                }
+
+                // Canopy roof
+                var roof = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                roof.transform.SetParent(stand.transform, false);
+                roof.transform.localPosition = new Vector3(0f, 8.2f, -2.5f);
+                roof.transform.localRotation = Quaternion.Euler(8f, 0f, 0f);
+                roof.transform.localScale = new Vector3(38f, 0.45f, 8.5f);
+                roof.GetComponent<Renderer>().sharedMaterial = roofMat;
+                DestroyCollider(roof);
+            }
+        }
+
+        private void BuildTracksideLights(Transform parent)
+        {
+            var lampsRoot = new GameObject("TrackLamps");
+            lampsRoot.transform.SetParent(parent, false);
+
+            Material poleMat = MaterialLibrary.CreateLit(new Color(0.32f, 0.35f, 0.40f), 0.6f, 0.5f);
+            _trackLampMat = MaterialLibrary.CreateEmissive(Color.white, new Color(1.8f, 1.7f, 1.4f), 0.9f);
+            float offset = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 3.2f;
+            var chunks = new Dictionary<Vector2Int, Transform>();
+
+            for (int i = 0; i < Spline.SampleCount; i += 20)
+            {
+                TrackSample s = Spline.Samples[i];
+                float side = ((i / 20) % 2 == 0) ? 1f : -1f;
+                Vector3 polePos = s.Position + s.Right * (side * offset);
+                Transform chunk = GetOrCreateSpatialChunk(lampsRoot.transform, polePos, chunks, 140f);
+
+                var pole = new GameObject($"TrackLamp_{i}");
+                pole.transform.SetParent(chunk, false);
+                pole.transform.position = polePos;
+                pole.transform.rotation = Quaternion.LookRotation(-s.Right * side, Vector3.up);
+
+                var shaft = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                shaft.transform.SetParent(pole.transform, false);
+                shaft.transform.localPosition = new Vector3(0f, 5f, 0f);
+                shaft.transform.localScale = new Vector3(0.24f, 5f, 0.24f);
+                var shaftMr = shaft.GetComponent<Renderer>();
+                shaftMr.sharedMaterial = poleMat;
+                shaftMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                DestroyCollider(shaft);
+
+                var arm = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                arm.transform.SetParent(pole.transform, false);
+                arm.transform.localPosition = new Vector3(0f, 9.8f, 1.4f);
+                arm.transform.localScale = new Vector3(0.25f, 0.25f, 3.0f);
+                var armMr = arm.GetComponent<Renderer>();
+                armMr.sharedMaterial = poleMat;
+                armMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                DestroyCollider(arm);
+
+                var bulb = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                bulb.transform.SetParent(pole.transform, false);
+                bulb.transform.localPosition = new Vector3(0f, 9.6f, 2.7f);
+                bulb.transform.localScale = new Vector3(0.9f, 0.2f, 0.6f);
+                var bulbMr = bulb.GetComponent<Renderer>();
+                bulbMr.sharedMaterial = _trackLampMat;
+                bulbMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                DestroyCollider(bulb);
+
+                // Warm streetlamp light cone for automatic Sunset & Night illumination along road
+                var lampGo = new GameObject("StreetLampPointLight");
+                lampGo.transform.SetParent(pole.transform, false);
+                lampGo.transform.localPosition = new Vector3(0f, 8.6f, 2.7f);
+                var ptLight = lampGo.AddComponent<Light>();
+                ptLight.type = LightType.Point;
+                ptLight.color = new Color(1.0f, 0.86f, 0.64f);
+                ptLight.range = 42f;
+                ptLight.intensity = 0f;
+                ptLight.enabled = false;
+                ptLight.shadows = LightShadows.None;
+                _trackLampLights.Add(ptLight);
+            }
+
+            SetLayerRecursively(lampsRoot, ResolveSceneryLayer("SceneryNear", DefaultNearLayer));
+            CombineSpatialChunksAtRuntime(chunks);
+        }
+
+        private void BuildTrees(Transform parent)
+        {
+            var treesRoot = new GameObject("Trees").transform;
+            treesRoot.SetParent(parent, false);
+
+            int targetCount = 115;
+            float minHeight = 9.0f;
+            float maxHeight = 15.5f;
+            GameObject treePrefab = LoadTreePrefab(ref targetCount, ref minHeight, ref maxHeight);
+
+            if (treePrefab != null)
+            {
+                BuildRealisticTrees(treesRoot, treePrefab, targetCount, minHeight, maxHeight);
+                return;
+            }
+
+            // Fallback procedural trees if no custom model is present
+            Material trunkMat = MaterialLibrary.CreateLit(new Color(0.36f, 0.22f, 0.12f), 0f, 0.15f);
+            Material foliageA = MaterialLibrary.CreateLit(new Color(0.12f, 0.38f, 0.16f), 0f, 0.18f);
+            Material foliageB = MaterialLibrary.CreateLit(new Color(0.18f, 0.48f, 0.19f), 0f, 0.2f);
+
+            var rng = new System.Random(777);
+            int placed = 0;
+            int attempts = 0;
+
+            while (placed < 110 && attempts < 700)
+            {
+                attempts++;
+                float x = Mathf.Lerp(-120f, 340f, (float)rng.NextDouble());
+                float z = Mathf.Lerp(-270f, 310f, (float)rng.NextDouble());
+                Vector3 candidate = new Vector3(x, 0f, z);
+
+                // Keep clear of track + grandstands
+                if (IsNearTrack(candidate, 24f)) continue;
+                if (x > -42f && x < -10f && z > -40f && z < 65f) continue;
+
+                float scale = 0.85f + (float)rng.NextDouble() * 0.9f;
+                var tree = new GameObject($"Tree_{placed}");
+                tree.transform.SetParent(treesRoot, false);
+                tree.transform.position = candidate;
+                tree.transform.localScale = Vector3.one * scale;
+
+                var trunk = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                trunk.transform.SetParent(tree.transform, false);
+                trunk.transform.localPosition = new Vector3(0f, 2.1f, 0f);
+                trunk.transform.localScale = new Vector3(0.65f, 2.1f, 0.65f);
+                trunk.GetComponent<Renderer>().sharedMaterial = trunkMat;
+                DestroyCollider(trunk);
+
+                var mat = (placed % 2 == 0) ? foliageA : foliageB;
+                for (int layer = 0; layer < 2; layer++)
+                {
+                    var crown = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    crown.transform.SetParent(tree.transform, false);
+                    crown.transform.localPosition = new Vector3(0f, 4.8f + layer * 2.1f, 0f);
+                    float r = (layer == 0) ? 3.5f : 2.5f;
+                    crown.transform.localScale = new Vector3(r, r * 1.15f, r);
+                    crown.GetComponent<Renderer>().sharedMaterial = mat;
+                    DestroyCollider(crown);
+                }
+
+                placed++;
+            }
+        }
+
+        private GameObject LoadTreePrefab(ref int targetCount, ref float minHeight, ref float maxHeight)
+        {
+            var cfg = _activeSceneryConfig;
+            if (cfg != null && cfg.TreeModelPrefab != null)
+            {
+                targetCount = Mathf.Max(1, cfg.TreeCount);
+                minHeight = Mathf.Max(2f, cfg.MinTreeHeight);
+                maxHeight = Mathf.Max(minHeight, cfg.MaxTreeHeight);
+                return cfg.TreeModelPrefab;
+            }
+
+#if UNITY_EDITOR
+            var fallback = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Trees/Tree.fbx");
+            if (fallback != null) return fallback;
+#endif
+            return null;
+        }
+
+        private void BuildRealisticTrees(Transform treesRoot, GameObject treePrefab, int targetCount, float minHeight, float maxHeight)
+        {
+            EnableInstancingOnPrefab(treePrefab);
+            Bounds rawBounds = MeasurePrefabBounds(treePrefab);
+
+            float rawHeight = Mathf.Max(0.1f, rawBounds.size.y);
+            float rawMinY = rawBounds.min.y;
+            float rawHorizR = 0.5f * Mathf.Sqrt(rawBounds.size.x * rawBounds.size.x + rawBounds.size.z * rawBounds.size.z);
+            int treeLayer = ResolveSceneryLayer("SceneryTrees", DefaultTreeLayer);
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+
+            var rng = new System.Random(777);
+            var chunks = new Dictionary<Vector2Int, Transform>();
+            int placed = 0;
+
+            // 1. Clean pine tree avenue lining BOTH sides of the alpine road (strictly non-overlapping!)
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.4f;
+            float stepMeters = isHybrid ? 30f : 27f;
+            for (float d = 0f; d < Spline.TotalLength; d += stepMeters)
+            {
+                TrackSample s = Spline.GetSampleAtDistance(d);
+                // On Hybrid GP, keep trees in the Alpine Pass sector (do NOT stack trees inside City skyscrapers!)
+                if (isHybrid && IsHybridCitySector(s.NormalizedT)) continue;
+
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float offset = railOuter + 6.0f + (float)rng.NextDouble() * 8.5f;
+                    Vector3 candidate = s.Position + s.Right * (side * offset);
+                    candidate.y = 0f;
+
+                    float desiredHeight = Mathf.Lerp(minHeight, maxHeight, (float)rng.NextDouble());
+                    float uniformScale = desiredHeight / rawHeight;
+                    float treeRadius = Mathf.Clamp(rawHorizR * uniformScale * 0.85f, 4.2f, 8.5f);
+
+                    if (IsInStartingGrandstandZone(candidate)) continue;
+                    if (IsNearTrack(candidate, railOuter + treeRadius * 0.65f + 1.8f)) continue;
+                    if (OverlapsAnyFootprint(candidate, treeRadius, extraPadding: 3.0f)) continue;
+
+                    // Cast shadows only on alternating close roadside trees to slash shadow-pass draw calls
+                    bool castShadows = (placed & 1) == 0;
+                    Transform chunk = GetOrCreateSpatialChunk(treesRoot, candidate, chunks, 140f);
+                    SpawnSingleTree(chunk, treePrefab, candidate, desiredHeight, rawHeight, rawMinY, rng, placed++, castShadows, treeLayer);
+                    RegisterFootprint(candidate, treeRadius, SceneryKind.Tree);
+                }
+            }
+
+            // 2. Natural scattered meadow trees ONLY within driving sightline (28m..108m of road) — zero unseen back-of-map waste!
+            ComputeTrackXZBounds(out _, out _, out Vector2 minXZ, out Vector2 maxXZ);
+            int scatterTarget = isHybrid ? 55 : Mathf.Clamp(targetCount, 75, 95);
+            int scattered = 0;
+            int attempts = 0;
+            int maxAttempts = scatterTarget * 22;
+
+            while (scattered < scatterTarget && attempts < maxAttempts)
+            {
+                attempts++;
+                float x = Mathf.Lerp(minXZ.x - 110f, maxXZ.x + 110f, (float)rng.NextDouble());
+                float z = Mathf.Lerp(minXZ.y - 110f, maxXZ.y + 110f, (float)rng.NextDouble());
+                Vector3 candidate = new Vector3(x, 0f, z);
+
+                float desiredHeight = Mathf.Lerp(minHeight * 0.95f, maxHeight * 1.12f, (float)rng.NextDouble());
+                float uniformScale = desiredHeight / rawHeight;
+                float treeRadius = Mathf.Clamp(rawHorizR * uniformScale * 0.85f, 5.0f, 9.5f);
+
+                // Must be visible from the road (<= 108m away) and safely off the shoulder (>= 28m away)!
+                if (IsNearTrack(candidate, 28f)) continue;
+                if (!IsNearTrack(candidate, 108f)) continue;
+                if (IsInStartingGrandstandZone(candidate)) continue;
+                if (OverlapsAnyFootprint(candidate, treeRadius, extraPadding: 6.5f)) continue;
+
+                // Distant scattered trees never cast directional shadows (huge GPU win on dual monitors!)
+                Transform chunk = GetOrCreateSpatialChunk(treesRoot, candidate, chunks, 140f);
+                SpawnSingleTree(chunk, treePrefab, candidate, desiredHeight, rawHeight, rawMinY, rng, placed++, false, treeLayer);
+                RegisterFootprint(candidate, treeRadius, SceneryKind.Tree);
+                scattered++;
+            }
+        }
+
+        private bool IsInStartingGrandstandZone(Vector3 worldPos)
+        {
+            // Keep starting-grid F1 grandstands (computed dynamically around Spline start line) clear of trees/buildings/mountains
+            TrackSample start = Spline.GetSampleAtDistance(0f);
+            Vector3 rel = worldPos - start.Position;
+            float fwdDist = Vector3.Dot(rel, start.Forward);
+            float rightDist = Mathf.Abs(Vector3.Dot(rel, start.Right));
+            return rightDist < 54f && fwdDist > -54f && fwdDist < 42f;
+        }
+
+        private static void SpawnSingleTree(
+            Transform treesRoot, GameObject treePrefab, Vector3 pos,
+            float desiredHeight, float rawHeight, float rawMinY, System.Random rng, int index,
+            bool castShadows, int treeLayer)
+        {
+            float uniformScale = desiredHeight / rawHeight;
+            var tree = Instantiate(treePrefab, treesRoot);
+            tree.name = $"Tree_{index}";
+
+            foreach (var col in tree.GetComponentsInChildren<Collider>(true))
+            {
+                if (Application.isPlaying) Destroy(col); else DestroyImmediate(col);
+            }
+            foreach (var anim in tree.GetComponentsInChildren<Animator>(true))
+            {
+                if (Application.isPlaying) Destroy(anim); else DestroyImmediate(anim);
+            }
+            foreach (var r in tree.GetComponentsInChildren<Renderer>(true))
+            {
+                r.shadowCastingMode = castShadows
+                    ? UnityEngine.Rendering.ShadowCastingMode.On
+                    : UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = castShadows;
+            }
+            SetLayerRecursively(tree, treeLayer);
+
+            float yaw = (float)rng.NextDouble() * 360f;
+            float tiltX = ((float)rng.NextDouble() - 0.5f) * 5f;
+            float tiltZ = ((float)rng.NextDouble() - 0.5f) * 5f;
+
+            float yPos = -0.12f - rawMinY * uniformScale;
+            tree.transform.position = new Vector3(pos.x, yPos, pos.z);
+            tree.transform.rotation = Quaternion.Euler(tiltX, yaw, tiltZ);
+            tree.transform.localScale = Vector3.one * uniformScale;
+        }
+
+        private struct BuildingMeshTemplate
+        {
+            public Mesh Mesh;
+            public Material[] Materials;
+            public Vector3 WorldPosition;
+            public Quaternion WorldRotation;
+            public Vector3 WorldScale;
+            public Bounds WorldBounds;
+        }
+
+        /// <summary>
+        /// TRACK 2 (Metro City): Extracts individual New York skyscrapers from new_york_buildings.glb
+        /// and lines BOTH sides right along every avenue & corner of the street circuit!
+        /// </summary>
+        private void BuildRoadsideCityBuildings(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject nyPrefab = cfg != null ? cfg.NewYorkBuildingsPrefab : null;
+
+#if UNITY_EDITOR
+            if (nyPrefab == null)
+                nyPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Background/new_york_buildings.glb");
+#endif
+            if (nyPrefab == null) return;
+            EnableInstancingOnPrefab(nyPrefab);
+
+            // Probe prefab preserving its native glTFast Y-up root transform to extract individual skyscraper meshes
+            var probeRoot = new GameObject("_BuildingExtractProbe");
+            probeRoot.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            var probeInst = Instantiate(nyPrefab, probeRoot.transform, false);
+            probeInst.transform.localPosition = Vector3.zero;
+
+            var templates = new List<BuildingMeshTemplate>();
+            var filters = probeInst.GetComponentsInChildren<MeshFilter>(true);
+            for (int i = 0; i < filters.Length; i++)
+            {
+                var mf = filters[i];
+                var mr = mf.GetComponent<MeshRenderer>();
+                if (mf.sharedMesh == null || mr == null || mf.sharedMesh.vertexCount < 16) continue;
+
+                Bounds wb = new Bounds();
+                bool hasB = false;
+                EncapsulateMeshBounds(mf.sharedMesh.bounds, mf.transform.localToWorldMatrix, ref wb, ref hasB);
+                if (!hasB || wb.size.y < 0.25f) continue;
+
+                templates.Add(new BuildingMeshTemplate
+                {
+                    Mesh = mf.sharedMesh,
+                    Materials = mr.sharedMaterials,
+                    WorldPosition = mf.transform.position,
+                    WorldRotation = mf.transform.rotation,
+                    WorldScale = mf.transform.lossyScale,
+                    WorldBounds = wb
+                });
+            }
+
+            if (Application.isPlaying) Destroy(probeRoot);
+            else DestroyImmediate(probeRoot);
+
+            if (templates.Count == 0) return;
+
+            var streetRoot = new GameObject("RoadsideCityBuildings").transform;
+            streetRoot.SetParent(parent, false);
+
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+            var rng = new System.Random(2027);
+            var chunks = new Dictionary<Vector2Int, Transform>();
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.5f; // ~13.1m
+            float stepMeters = isHybrid ? 34f : 32f;
+            int placed = 0;
+
+            for (float d = 0f; d < Spline.TotalLength; d += stepMeters)
+            {
+                TrackSample s = Spline.GetSampleAtDistance(d);
+                // On Hybrid GP, keep roadside skyscrapers inside the City sector so the Alpine Pass stays clean!
+                if (isHybrid && !IsHybridCitySector(s.NormalizedT)) continue;
+
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    var tpl = templates[rng.Next(templates.Count)];
+                    float desiredH = Mathf.Lerp(34f, 84f, (float)rng.NextDouble());
+                    float uniformScale = desiredH / Mathf.Max(0.1f, tpl.WorldBounds.size.y);
+
+                    // Keep footprint clean (max 22m wide/deep) so skyscrapers sit neatly along the sidewalk
+                    float horizMax = Mathf.Max(tpl.WorldBounds.size.x, tpl.WorldBounds.size.z) * uniformScale;
+                    if (horizMax > 22f)
+                    {
+                        uniformScale *= (22f / horizMax);
+                    }
+
+                    float actualW = tpl.WorldBounds.size.x * uniformScale;
+                    float actualD = tpl.WorldBounds.size.z * uniformScale;
+                    float circumR = 0.5f * Mathf.Sqrt(actualW * actualW + actualD * actualD);
+                    float sideOffset = railOuter + circumR + 3.0f + (float)rng.NextDouble() * 4.0f;
+
+                    Vector3 pos = s.Position + s.Right * (side * sideOffset);
+                    pos.y = 0f;
+
+                    if (IsInStartingGrandstandZone(pos)) continue;
+                    // Keep clear of every part of the track loop AND every previously placed building/grandstand!
+                    if (IsNearTrack(pos, railOuter + circumR + 1.5f)) continue;
+                    if (OverlapsAnyFootprint(pos, circumR, extraPadding: 4.5f)) continue;
+
+                    Vector3 faceRoad = -s.Right * side;
+                    int quarterTurn = rng.Next(4) * 90;
+                    Quaternion rot = Quaternion.LookRotation(faceRoad, Vector3.up) * Quaternion.Euler(0f, quarterTurn, 0f);
+
+                    Transform chunk = GetOrCreateSpatialChunk(streetRoot, pos, chunks, 140f);
+                    var pivot = new GameObject($"StreetSkyscraper_{placed++}");
+                    pivot.transform.SetParent(chunk, false);
+                    pivot.transform.SetPositionAndRotation(new Vector3(pos.x, -0.4f, pos.z), rot);
+
+                    var fitWrapper = new GameObject("Fit");
+                    fitWrapper.transform.SetParent(pivot.transform, false);
+                    fitWrapper.transform.localScale = Vector3.one * uniformScale;
+                    fitWrapper.transform.localRotation = Quaternion.identity;
+                    fitWrapper.transform.localPosition = new Vector3(
+                        -tpl.WorldBounds.center.x * uniformScale,
+                        -tpl.WorldBounds.min.y * uniformScale,
+                        -tpl.WorldBounds.center.z * uniformScale
+                    );
+
+                    var meshGo = new GameObject("Mesh");
+                    meshGo.transform.SetParent(fitWrapper.transform, false);
+                    meshGo.transform.localPosition = tpl.WorldPosition;
+                    meshGo.transform.localRotation = tpl.WorldRotation;
+                    meshGo.transform.localScale = tpl.WorldScale;
+
+                    var mfNew = meshGo.AddComponent<MeshFilter>();
+                    mfNew.sharedMesh = tpl.Mesh;
+                    var mrNew = meshGo.AddComponent<MeshRenderer>();
+                    mrNew.sharedMaterials = tpl.Materials;
+                    mrNew.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mrNew.receiveShadows = true;
+
+                    RegisterFootprint(pos, circumR, SceneryKind.Building);
+                }
+            }
+
+            SetLayerRecursively(streetRoot.gameObject, ResolveSceneryLayer("SceneryBuildings", DefaultBuildingLayer));
+            CombineSpatialChunksAtRuntime(chunks);
+        }
+
+        private bool BuildTracksideAudience(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject audPrefab = cfg != null ? cfg.AudienceCrowdPrefab : null;
+            float extraYaw = cfg != null ? cfg.AudienceYawOffset : 0f;
+
+#if UNITY_EDITOR
+            if (audPrefab == null)
+                audPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Audience/audience_on_stage_people_whatching_concert.glb");
+#endif
+            if (audPrefab == null) return false;
+
+            var audRoot = new GameObject("TracksideAudience").transform;
+            audRoot.SetParent(parent, false);
+
+            Bounds rawBounds = MeasurePrefabBounds(audPrefab);
+            float rawH = Mathf.Max(0.5f, rawBounds.size.y);
+            float scale = 5.2f / rawH;
+
+            // Clean modern F1 Grandstand dimensions wrapping the 89 animated cheering fans
+            float standWidth = 50f;
+            float standDepth = 18.5f;
+            float standHeight = 5.3f;
+
+            TrackSample start = Spline.GetSampleAtDistance(0f);
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.4f; // ~13m outside track center
+            float safeSideOffset = railOuter + standDepth * 0.5f + 2.6f;
+
+            // Shared realistic F1 architectural stadium materials
+            Material concreteDark = MaterialLibrary.CreateLit(new Color(0.18f, 0.20f, 0.24f), 0.08f, 0.22f);
+            Material concreteDeck = MaterialLibrary.CreateLit(new Color(0.46f, 0.49f, 0.54f), 0.05f, 0.26f);
+            Material seatNavy = MaterialLibrary.CreateLit(new Color(0.11f, 0.22f, 0.48f), 0.10f, 0.42f);
+            Material seatRed = MaterialLibrary.CreateLit(new Color(0.76f, 0.12f, 0.16f), 0.12f, 0.46f);
+            Material steelMat = MaterialLibrary.CreateLit(new Color(0.13f, 0.15f, 0.19f), 0.65f, 0.55f);
+            Material roofCanopyMat = MaterialLibrary.CreateLit(new Color(0.16f, 0.18f, 0.23f), 0.35f, 0.50f);
+            Material roofTrimRed = MaterialLibrary.CreateLit(new Color(0.86f, 0.14f, 0.18f), 0.25f, 0.60f);
+            Material railChrome = MaterialLibrary.CreateLit(new Color(0.82f, 0.85f, 0.90f), 0.85f, 0.85f);
+            Material stadiumLampMat = MaterialLibrary.CreateEmissive(Color.white, new Color(2.4f, 2.3f, 2.0f), 0.9f);
+            Material neonAccentMat = MaterialLibrary.CreateEmissive(
+                new Color(0.12f, 0.78f, 1f), new Color(0.20f, 1.35f, 1.85f), 0.8f);
+
+            // Place modern covered F1 Grandstands + cheering crowds ONLY flanking the race starting grid!
+            var spots = new (float side, float forwardOff)[]
+            {
+                (-1f, -12f), // Left F1 Grandstand directly beside the starting grid
+                ( 1f, -12f), // Right F1 Grandstand directly beside the starting grid
+            };
+
+            for (int i = 0; i < spots.Length; i++)
+            {
+                float side = spots[i].side;
+                Vector3 pos = start.Position + start.Right * (side * safeSideOffset) + start.Forward * spots[i].forwardOff;
+                // Stand local +Z points INWARD toward the race track!
+                Vector3 towardTrack = -start.Right * side;
+                Quaternion standRot = Quaternion.LookRotation(towardTrack, Vector3.up);
+
+                var standPivot = new GameObject($"F1Grandstand_{i}");
+                standPivot.transform.SetParent(audRoot, false);
+                standPivot.transform.SetPositionAndRotation(new Vector3(pos.x, 0f, pos.z), standRot);
+                float standCircumR = 0.5f * Mathf.Sqrt(standWidth * standWidth + standDepth * standDepth) + 4f;
+                RegisterFootprint(pos, standCircumR, SceneryKind.Grandstand);
+
+                // 1. Build sleek, solid modern F1 Covered Stadium Grandstand structure (static-batched!)
+                var structureRoot = new GameObject("GrandstandStructure");
+                structureRoot.transform.SetParent(standPivot.transform, false);
+                BuildModernF1Grandstand(
+                    structureRoot.transform,
+                    standWidth, standDepth, standHeight,
+                    concreteDark, concreteDeck, seatNavy, seatRed,
+                    steelMat, roofCanopyMat, roofTrimRed, railChrome, stadiumLampMat, neonAccentMat);
+                SetLayerRecursively(structureRoot, ResolveSceneryLayer("SceneryBuildings", DefaultBuildingLayer));
+                if (Application.isPlaying)
+                {
+                    StaticBatchingUtility.Combine(structureRoot);
+                }
+
+                // 2. Place the 89 real animated cheering fans cleanly ON the stadium tiers (hiding the ugly floating GLB scaffold!)
+                var crowdAnchor = new GameObject("AnimatedCheeringCrowd");
+                crowdAnchor.transform.SetParent(standPivot.transform, false);
+                // Flip 180° relative to towardTrack so the GLB crowd faces +Z (directly toward the starting cars!)
+                crowdAnchor.transform.localPosition = new Vector3(0f, 0.15f, 1.5f);
+                crowdAnchor.transform.localRotation = Quaternion.Euler(0f, 180f + extraYaw, 0f);
+                _audienceCrowdRoots.Add(crowdAnchor);
+
+                var inst = InstantiatePreservingPrefabTransform(audPrefab, crowdAnchor.transform, rawBounds, scale);
+
+                // Hide the ugly floating metal bleacher mesh (Object_2968 / any static non-skinned mesh),
+                // keeping ALL 89 real animated SkinnedMeshRenderer people!
+                foreach (var mf in inst.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (mf.GetComponent<SkinnedMeshRenderer>() == null)
+                    {
+                        var mr = mf.GetComponent<MeshRenderer>();
+                        if (mr != null) mr.enabled = false;
+                    }
+                }
+
+                foreach (var col in inst.GetComponentsInChildren<Collider>(true))
+                {
+                    if (Application.isPlaying) Destroy(col); else DestroyImmediate(col);
+                }
+                foreach (var cam in inst.GetComponentsInChildren<Camera>(true))
+                {
+                    if (Application.isPlaying) Destroy(cam); else DestroyImmediate(cam);
+                }
+                foreach (var light in inst.GetComponentsInChildren<Light>(true))
+                {
+                    if (Application.isPlaying) Destroy(light); else DestroyImmediate(light);
+                }
+
+                // Loop embedded cheering animation
+                foreach (var anim in inst.GetComponentsInChildren<Animation>(true))
+                {
+                    anim.wrapMode = WrapMode.Loop;
+                    if (anim.clip != null) anim.clip.wrapMode = WrapMode.Loop;
+                    if (Application.isPlaying) anim.Play();
+                }
+
+                // Keep all 89 animated skinned crowd characters visible without frustum-cull disappearing
+                foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
+                {
+                    r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    if (r is SkinnedMeshRenderer smr) smr.updateWhenOffscreen = true;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Constructs a sleek, solid, cantilevered Formula 1 circuit covered grandstand
+        /// facing local +Z (inward toward the race track) with zero see-through gaps.
+        /// </summary>
+        private static void BuildModernF1Grandstand(
+            Transform parent,
+            float width, float depth, float tierTopHeight,
+            Material concreteDark, Material concreteDeck, Material seatNavy, Material seatRed,
+            Material steelMat, Material roofCanopyMat, Material roofTrimRed, Material railChrome,
+            Material lampMat, Material neonAccentMat)
+        {
+            float halfD = depth * 0.5f;
+            float halfW = width * 0.5f;
+
+            // 1. Solid concrete foundation plinth
+            CreateStandBox(parent, "FoundationBase", new Vector3(0f, 0.25f, 0f), new Vector3(width, 0.5f, depth), concreteDark);
+
+            // 2. 8 Solid overlapping stepped concrete seating tiers (rising from +Z front to -Z back, ZERO gaps!)
+            int tiers = 8;
+            float tierDepth = (depth - 2.2f) / tiers;
+            float tierStepH = (tierTopHeight - 0.5f) / tiers;
+
+            for (int t = 0; t < tiers; t++)
+            {
+                float topY = 0.55f + (t + 1) * tierStepH;
+                float frontZ = (halfD - 1.4f) - t * tierDepth;
+                float backZ = -halfD + 0.4f;
+                float blockDepth = Mathf.Max(1.0f, frontZ - backZ);
+                float centerZ = (frontZ + backZ) * 0.5f;
+
+                // Solid concrete tier extending all the way down to ground so there are ZERO gaps!
+                CreateStandBox(parent, $"TierSolid_{t}",
+                    new Vector3(0f, topY * 0.5f, centerZ),
+                    new Vector3(width - 0.8f, topY, blockDepth),
+                    (t % 2 == 0) ? concreteDeck : concreteDark);
+
+                // Sleek colored stadium seat backrest bench along each row
+                Material rowSeatMat = (t == 0 || t == tiers - 1) ? seatRed : seatNavy;
+                CreateStandBox(parent, $"SeatRow_{t}",
+                    new Vector3(0f, topY + 0.20f, frontZ - tierDepth * 0.55f),
+                    new Vector3(width - 2.4f, 0.36f, 0.48f),
+                    rowSeatMat);
+            }
+
+            // 3. Solid enclosed side retaining walls & tall architectural back wall
+            CreateStandBox(parent, "LeftWall", new Vector3(-halfW + 0.35f, tierTopHeight * 0.55f, -0.4f),
+                new Vector3(0.7f, tierTopHeight * 1.1f, depth - 0.4f), concreteDark);
+            CreateStandBox(parent, "RightWall", new Vector3(halfW - 0.35f, tierTopHeight * 0.55f, -0.4f),
+                new Vector3(0.7f, tierTopHeight * 1.1f, depth - 0.4f), concreteDark);
+            CreateStandBox(parent, "BackWall", new Vector3(0f, (tierTopHeight + 3.8f) * 0.5f, -halfD + 0.3f),
+                new Vector3(width, tierTopHeight + 3.8f, 0.65f), concreteDark);
+
+            // 4. Front safety parapet wall + glowing racing accent strip + chrome railing
+            CreateStandBox(parent, "FrontParapet", new Vector3(0f, 0.72f, halfD - 0.25f),
+                new Vector3(width, 1.45f, 0.5f), concreteDark);
+            CreateStandBox(parent, "FrontCrimsonBand", new Vector3(0f, 1.05f, halfD + 0.02f),
+                new Vector3(width - 1.2f, 0.36f, 0.08f), seatRed);
+            CreateStandBox(parent, "FrontNeonStrip", new Vector3(0f, 0.76f, halfD + 0.03f),
+                new Vector3(width - 2.0f, 0.08f, 0.06f), neonAccentMat);
+            CreateStandBox(parent, "FrontChromeRail", new Vector3(0f, 1.62f, halfD - 0.18f),
+                new Vector3(width - 0.4f, 0.08f, 0.08f), railChrome);
+
+            // 5. Dramatic cantilevered steel columns & angled F1 canopy roof
+            int pillarCount = 6;
+            float roofBackY = tierTopHeight + 4.4f;
+            float roofFrontY = tierTopHeight + 6.4f;
+            float roofMidY = (roofBackY + roofFrontY) * 0.5f;
+
+            for (int p = 0; p < pillarCount; p++)
+            {
+                float px = Mathf.Lerp(-halfW + 1.8f, halfW - 1.8f, (float)p / (pillarCount - 1));
+                CreateStandBox(parent, $"RoofColumn_{p}",
+                    new Vector3(px, roofBackY * 0.5f, -halfD - 0.1f),
+                    new Vector3(0.55f, roofBackY, 0.65f), steelMat);
+
+                // Overhead steel roof truss rib extending forward
+                var rib = CreateStandBox(parent, $"RoofTruss_{p}",
+                    new Vector3(px, roofMidY - 0.25f, 0.4f),
+                    new Vector3(0.36f, 0.38f, depth + 2.4f), steelMat);
+                rib.transform.localRotation = Quaternion.Euler(-6.5f, 0f, 0f);
+            }
+
+            // Sweeping cantilevered roof slab
+            var canopy = CreateStandBox(parent, "CanopyRoof",
+                new Vector3(0f, roofMidY + 0.12f, 0.5f),
+                new Vector3(width + 1.6f, 0.35f, depth + 3.2f), roofCanopyMat);
+            canopy.transform.localRotation = Quaternion.Euler(-6.5f, 0f, 0f);
+
+            // Crisp crimson red fascia lip along front edge of canopy
+            CreateStandBox(parent, "CanopyFrontFascia",
+                new Vector3(0f, roofFrontY + 0.15f, halfD + 2.0f),
+                new Vector3(width + 1.8f, 0.72f, 0.28f), roofTrimRed);
+
+            // Glowing overhead stadium light strips beneath the canopy
+            for (int l = 0; l < 4; l++)
+            {
+                float lx = Mathf.Lerp(-halfW + 6f, halfW - 6f, (float)l / 3f);
+                CreateStandBox(parent, $"CanopyLight_{l}",
+                    new Vector3(lx, roofFrontY - 0.45f, halfD + 0.6f),
+                    new Vector3(4.6f, 0.14f, 0.42f), lampMat);
+            }
+        }
+
+        private static GameObject CreateStandBox(Transform parent, string objName, Vector3 localPos, Vector3 localScale, Material mat)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = objName;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = localScale;
+            var mr = go.GetComponent<Renderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            DestroyCollider(go);
+            return go;
+        }
+
+        private void BuildRaceStarterGirl(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject girlPrefab = cfg != null ? cfg.StarterGirlPrefab : null;
+            float targetH = (cfg != null && cfg.StarterGirlHeight >= 0.5f) ? cfg.StarterGirlHeight : 1.92f;
+            float extraYaw = cfg != null ? cfg.StarterGirlYawOffset : 0f;
+
+#if UNITY_EDITOR
+            if (girlPrefab == null)
+                girlPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Gril/mai_shiranui__anime_hot_girl__street_fighter.glb");
+#endif
+            if (girlPrefab == null) return;
+
+            TrackSample start = Spline.GetSampleAtDistance(0f);
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.8f;
+
+            // Standing directly in front of the starting cars (center lane, facing the 4 BMWs!)
+            Vector3 gridPos = start.Position - start.Forward * 2.2f + Vector3.up * 0.03f;
+            Quaternion gridRot = Quaternion.LookRotation(-start.Forward, Vector3.up) * Quaternion.Euler(0f, extraYaw, 0f);
+
+            Vector3 sidePos = start.Position + start.Right * railOuter - start.Forward * 2.2f + Vector3.up * 0.03f;
+            Quaternion sideRot = Quaternion.LookRotation(-start.Right, Vector3.up) * Quaternion.Euler(0f, extraYaw, 0f);
+
+            var starterGo = new GameObject("RaceStarterGirl");
+            starterGo.transform.SetParent(parent, false);
+            starterGo.transform.SetPositionAndRotation(gridPos, gridRot);
+
+            var visualRoot = new GameObject("VisualRoot").transform;
+            visualRoot.SetParent(starterGo.transform, false);
+
+            Bounds rawBounds = MeasurePrefabBounds(girlPrefab);
+            float rawH = Mathf.Max(0.1f, rawBounds.size.y);
+            float scale = targetH / rawH;
+
+            var inst = InstantiatePreservingPrefabTransform(girlPrefab, visualRoot, rawBounds, scale);
+
+            foreach (var col in inst.GetComponentsInChildren<Collider>(true))
+            {
+                if (Application.isPlaying) Destroy(col); else DestroyImmediate(col);
+            }
+            foreach (var cam in inst.GetComponentsInChildren<Camera>(true))
+            {
+                if (Application.isPlaying) Destroy(cam); else DestroyImmediate(cam);
+            }
+            foreach (var light in inst.GetComponentsInChildren<Light>(true))
+            {
+                if (Application.isPlaying) Destroy(light); else DestroyImmediate(light);
+            }
+
+            // Sleek Checkered Race Starter Flag in her right hand
+            var flagPivot = new GameObject("StarterFlagPivot").transform;
+            flagPivot.SetParent(visualRoot, false);
+            flagPivot.localPosition = new Vector3(0.42f, targetH * 0.68f, 0.16f);
+
+            Material poleMat = MaterialLibrary.CreateLit(new Color(0.82f, 0.85f, 0.90f), 0.85f, 0.8f);
+            Material flagMat = MaterialLibrary.CreateCheckerMaterial(6, 4);
+            if (flagMat.HasProperty("_Cull")) flagMat.SetFloat("_Cull", 0f);
+
+            var pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            pole.name = "FlagPole";
+            pole.transform.SetParent(flagPivot, false);
+            pole.transform.localPosition = new Vector3(0f, 0.68f, 0f);
+            pole.transform.localScale = new Vector3(0.035f, 0.72f, 0.035f);
+            pole.GetComponent<Renderer>().sharedMaterial = poleMat;
+            DestroyCollider(pole);
+
+            var cloth = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cloth.name = "CheckeredFlagCloth";
+            cloth.transform.SetParent(flagPivot, false);
+            cloth.transform.localPosition = new Vector3(0.44f, 1.12f, 0f);
+            cloth.transform.localScale = new Vector3(0.86f, 0.56f, 0.02f);
+            cloth.GetComponent<Renderer>().sharedMaterial = flagMat;
+            DestroyCollider(cloth);
+
+            var ctrl = starterGo.AddComponent<RaceStarterGirlController>();
+            ctrl.StartGridPosition = gridPos;
+            ctrl.StartGridRotation = gridRot;
+            ctrl.SidelinePosition = sidePos;
+            ctrl.SidelineRotation = sideRot;
+            ctrl.FlagPivot = flagPivot;
+            ctrl.VisualRoot = visualRoot;
+            StarterGirl = ctrl;
+        }
+
+        private void BuildBackgroundCitySkyline(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject nyPrefab = cfg != null ? cfg.NewYorkBuildingsPrefab : null;
+            GameObject lpPrefab = cfg != null ? cfg.LowPolyBuildingsPrefab : null;
+            float targetHeight = (cfg != null && cfg.BuildingClusterTargetHeight >= 20f) ? cfg.BuildingClusterTargetHeight : 115f;
+
+#if UNITY_EDITOR
+            if (nyPrefab == null)
+                nyPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Background/new_york_buildings.glb");
+            if (lpPrefab == null)
+                lpPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Background/super_low-poly_background_buildings.glb");
+#endif
+            if (nyPrefab == null && lpPrefab == null) return;
+            EnableInstancingOnPrefab(nyPrefab);
+            EnableInstancingOnPrefab(lpPrefab);
+
+            var cityRoot = new GameObject("BackgroundCitySkyline").transform;
+            cityRoot.SetParent(parent, false);
+
+            Bounds nyBounds = nyPrefab != null ? MeasurePrefabBounds(nyPrefab) : new Bounds(Vector3.zero, Vector3.one);
+            Bounds lpBounds = lpPrefab != null ? MeasurePrefabBounds(lpPrefab) : new Bounds(Vector3.zero, Vector3.one);
+
+            ComputeTrackXZBounds(out Vector3 center, out _, out Vector2 minXZ, out Vector2 maxXZ);
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+
+            // Clean, non-overlapping skyline districts framing the circuit perimeter:
+            // On Hybrid GP, place city skyline cleanly on the North & West sides (leaving South & East purely Alpine!).
+            var placements = isHybrid
+                ? new (Vector3 pos, bool useNewYork, float heightScale, float yawDeg, float maxSpan)[]
+                {
+                    // North Hero Panoramic Skyline rising behind the main Start/Finish & Turn 1 city sector
+                    (new Vector3(center.x - 20f, 0f, maxXZ.y + 365f), false, 1.32f, 0f, 430f),
+                    // West Metropolitan Skyline behind the F1 Grandstands
+                    (new Vector3(minXZ.x - 365f, 0f, center.z + 90f), false, 1.22f, 90f, 400f),
+                    // North-West Downtown New York Cluster
+                    (new Vector3(minXZ.x - 295f, 0f, maxXZ.y + 295f), true, 1.18f, 35f, 240f),
+                }
+                : new (Vector3 pos, bool useNewYork, float heightScale, float yawDeg, float maxSpan)[]
+                {
+                    // North Hero Panoramic Skyline rising behind the main Start/Finish straight!
+                    (new Vector3(center.x, 0f, maxXZ.y + 370f), false, 1.35f, 0f, 460f),
+                    // West Metropolitan Skyline behind the Grandstands
+                    (new Vector3(minXZ.x - 370f, 0f, center.z + 25f), false, 1.25f, 90f, 440f),
+                    // East Skyline behind the back straight
+                    (new Vector3(maxXZ.x + 370f, 0f, center.z), false, 1.28f, -90f, 440f),
+                    // South Downtown New York Skyline behind the hairpin
+                    (new Vector3(center.x, 0f, minXZ.y - 315f), true, 1.28f, 180f, 280f),
+                    // North-West Downtown New York Cluster
+                    (new Vector3(minXZ.x - 295f, 0f, maxXZ.y + 295f), true, 1.18f, 35f, 240f),
+                    // North-East Downtown New York Cluster
+                    (new Vector3(maxXZ.x + 295f, 0f, maxXZ.y + 295f), true, 1.22f, -40f, 240f),
+                };
+
+            for (int i = 0; i < placements.Length; i++)
+            {
+                var p = placements[i];
+                GameObject chosen = p.useNewYork ? (nyPrefab ?? lpPrefab) : (lpPrefab ?? nyPrefab);
+                Bounds chosenBounds = (chosen == nyPrefab) ? nyBounds : lpBounds;
+                if (chosen == null) continue;
+
+                float desiredH = targetHeight * p.heightScale;
+                float rawH = Mathf.Max(0.1f, chosenBounds.size.y);
+                float uniformScale = desiredH / rawH;
+
+                float horizSpan = Mathf.Max(chosenBounds.size.x, chosenBounds.size.z) * uniformScale;
+                if (horizSpan > p.maxSpan)
+                {
+                    uniformScale *= (p.maxSpan / horizSpan);
+                }
+
+                float actualW = chosenBounds.size.x * uniformScale;
+                float actualD = chosenBounds.size.z * uniformScale;
+                float circumR = 0.5f * Mathf.Sqrt(actualW * actualW + actualD * actualD);
+
+                // Strictly reject any skyline district that clips onto the track or overlaps another district/building!
+                if (IsNearTrack(p.pos, circumR + 24f)) continue;
+                if (OverlapsAnyFootprint(p.pos, circumR, extraPadding: 26f)) continue;
+
+                Quaternion rot = Quaternion.Euler(0f, p.yawDeg, 0f);
+                SpawnGroundedBackgroundModel($"CityDistrict_{i}", cityRoot, chosen, chosenBounds, p.pos, rot, uniformScale, -0.5f);
+                RegisterFootprint(p.pos, circumR, SceneryKind.Skyline);
+            }
+
+            SetLayerRecursively(cityRoot.gameObject, ResolveSceneryLayer("SceneryBuildings", DefaultBuildingLayer));
+        }
+
+        /// <summary>
+        /// TRACK 1 (Mountain Valley): Places dramatic rocky alpine mountains & foothills RIGHT BESIDE
+        /// the race track (both outside bends/straights and inside the valley loop), plus a mid-range ridge
+        /// bridging smoothly to the distant 360° mountain horizon. Every footprint is strictly validated
+        /// against the track spline and starting-grid grandstands so no slope ever clips onto the road.
+        /// </summary>
+        private void BuildNearTrackMountains(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject mountainPrefab = cfg != null ? cfg.MountainRangePrefab : null;
+
+#if UNITY_EDITOR
+            if (mountainPrefab == null)
+                mountainPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Background/mountain_range_01.glb");
+#endif
+            if (mountainPrefab == null) return;
+            EnableInstancingOnPrefab(mountainPrefab);
+
+            var nearRoot = new GameObject("NearTrackMountains").transform;
+            nearRoot.SetParent(parent, false);
+
+            Bounds rawBounds = MeasurePrefabBounds(mountainPrefab);
+            float rawW = Mathf.Max(0.05f, rawBounds.size.x);
+            float rawH = Mathf.Max(0.05f, rawBounds.size.y);
+            float rawD = Mathf.Max(0.05f, rawBounds.size.z);
+
+            var rng = new System.Random(4026);
+            int placedCount = 0;
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+
+            ComputeTrackXZBounds(out Vector3 center, out float maxHalfExtent, out Vector2 minXZ, out Vector2 maxXZ);
+
+            // --- 1. CENTRAL VALLEY INFIELD PEAKS FIRST (iconic valley peaks inside the circuit loop, ZERO clipping!) ---
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.4f;
+            float trackClearance = railOuter + (isHybrid ? 32f : 24f);
+            float spanX = maxXZ.x - minXZ.x;
+            float spanZ = maxXZ.y - minXZ.y;
+            var infieldPeaks = isHybrid
+                ? new (Vector3 pos, float footW, float footD, float height, float yawDeg)[]
+                {
+                    (new Vector3(center.x + spanX * 0.08f, 0f, center.z - spanZ * 0.14f), 124f, 118f, 76f, 205f),
+                    (new Vector3(center.x - spanX * 0.08f, 0f, center.z + spanZ * 0.06f), 112f, 106f, 68f, 115f),
+                }
+                : new (Vector3 pos, float footW, float footD, float height, float yawDeg)[]
+                {
+                    (new Vector3(center.x - spanX * 0.06f, 0f, center.z + spanZ * 0.22f), 132f, 124f, 82f,  22f),
+                    (new Vector3(center.x - spanX * 0.10f, 0f, center.z - spanZ * 0.02f), 118f, 112f, 74f, 138f),
+                    (new Vector3(center.x - spanX * 0.02f, 0f, center.z - spanZ * 0.24f), 128f, 120f, 78f, 265f),
+                };
+
+            for (int i = 0; i < infieldPeaks.Length; i++)
+            {
+                var pk = infieldPeaks[i];
+                Quaternion rot = Quaternion.Euler(0f, pk.yawDeg, 0f);
+
+                float shrink = 1.0f;
+                for (int tries = 0; tries < 5; tries++)
+                {
+                    float w = pk.footW * shrink;
+                    float d = pk.footD * shrink;
+                    float circumR = 0.5f * Mathf.Sqrt(w * w + d * d);
+
+                    if (IsMountainFootprintClear(pk.pos, rot, w * 0.5f, d * 0.5f, trackClearance) &&
+                        !OverlapsAnyFootprint(pk.pos, circumR, extraPadding: 18f))
+                    {
+                        Vector3 scale = new Vector3(w / rawW, (pk.height * shrink) / rawH, d / rawD);
+                        SpawnGroundedBackgroundModel($"InfieldMountain_{i}", nearRoot, mountainPrefab, rawBounds, pk.pos, rot, scale, -4.5f);
+                        RegisterFootprint(pk.pos, circumR, SceneryKind.Mountain);
+                        break;
+                    }
+                    shrink *= 0.82f;
+                }
+            }
+
+            // --- 2. ROADSIDE ALPINE MOUNTAINS (cleanly separated behind roadside trees; Alpine sector only on Hybrid GP!) ---
+            float stepMeters = isHybrid ? 112f : 104f;
+
+            for (float d = 20f; d < Spline.TotalLength; d += stepMeters)
+            {
+                TrackSample s = Spline.GetSampleAtDistance(d);
+                // On Hybrid GP, keep roadside mountains cleanly inside the Alpine Pass sector (zero overlap with City!)
+                if (isHybrid && IsHybridCitySector(s.NormalizedT)) continue;
+
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float footW = Mathf.Lerp(86f, 128f, (float)rng.NextDouble());
+                    float footD = footW * Mathf.Lerp(0.85f, 1.00f, (float)rng.NextDouble());
+                    float desiredH = Mathf.Lerp(48f, 88f, (float)rng.NextDouble());
+
+                    // Face mountain ridge naturally along the road direction with organic yaw variation
+                    float yawJitter = ((float)rng.NextDouble() - 0.5f) * 36f;
+                    Quaternion rot = Quaternion.LookRotation(s.Forward, Vector3.up) * Quaternion.Euler(0f, yawJitter, 0f);
+
+                    float halfW = footW * 0.5f;
+                    float halfD = footD * 0.5f;
+                    float circumR = Mathf.Sqrt(halfW * halfW + halfD * halfD);
+                    float baseOffset = circumR + trackClearance + 4f;
+
+                    for (int attempt = 0; attempt < 4; attempt++)
+                    {
+                        float offset = baseOffset + attempt * 26f;
+                        Vector3 candidate = s.Position + s.Right * (side * offset);
+                        candidate.y = 0f;
+
+                        if (!IsMountainFootprintClear(candidate, rot, halfW, halfD, trackClearance)) continue;
+                        // True circumscribed-radius check guarantees ZERO mountains or buildings clip into each other!
+                        if (OverlapsAnyFootprint(candidate, circumR, extraPadding: 18f)) continue;
+
+                        Vector3 scale = new Vector3(footW / rawW, desiredH / rawH, footD / rawD);
+                        SpawnGroundedBackgroundModel($"RoadsideMountain_{placedCount}", nearRoot, mountainPrefab, rawBounds, candidate, rot, scale, -4.5f);
+                        RegisterFootprint(candidate, circumR, SceneryKind.Mountain);
+                        placedCount++;
+                        break;
+                    }
+                }
+            }
+
+            // --- 3. MID-RANGE ALPINE FOOTHILL RING (spaced cleanly outside roadside mountains & city skyline!) ---
+            int midCount = 8;
+            float midBaseRadius = maxHalfExtent + 255f;
+            for (int i = 0; i < midCount; i++)
+            {
+                float angle = (i / (float)midCount) * Mathf.PI * 2f + 0.22f;
+                float radius = midBaseRadius + (float)rng.NextDouble() * 65f;
+                Vector3 pos = center + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+
+                // On Hybrid GP, keep mid-range mountains strictly on the South & East Alpine side (clear of N/W City!)
+                if (isHybrid && (pos.z > center.z + 110f && pos.x < center.x + 120f)) continue;
+
+                float footW = Mathf.Lerp(195f, 255f, (float)rng.NextDouble());
+                float footD = footW * Mathf.Lerp(0.85f, 1.00f, (float)rng.NextDouble());
+                float desiredH = Mathf.Lerp(98f, 142f, (float)rng.NextDouble());
+
+                Vector3 toCenter = center - pos;
+                toCenter.y = 0f;
+                Quaternion rot = Quaternion.LookRotation(toCenter.normalized, Vector3.up) *
+                                 Quaternion.Euler(0f, ((float)rng.NextDouble() - 0.5f) * 30f, 0f);
+
+                float circumR = 0.5f * Mathf.Sqrt(footW * footW + footD * footD);
+                if (!IsMountainFootprintClear(pos, rot, footW * 0.5f, footD * 0.5f, trackClearance + 22f)) continue;
+                if (OverlapsAnyFootprint(pos, circumR, extraPadding: 28f)) continue;
+
+                Vector3 scale = new Vector3(footW / rawW, desiredH / rawH, footD / rawD);
+                SpawnGroundedBackgroundModel($"MidRangeMountain_{i}", nearRoot, mountainPrefab, rawBounds, pos, rot, scale, -7.0f);
+                RegisterFootprint(pos, circumR, SceneryKind.Mountain);
+            }
+        }
+
+        private bool IsMountainFootprintClear(Vector3 center, Quaternion rot, float halfW, float halfD, float trackMargin)
+        {
+            // Check center + 4 corners + 4 edge midpoints so NO part of the mountain mesh can clip onto road or grandstands
+            Vector3 right = rot * Vector3.right;
+            Vector3 forward = rot * Vector3.forward;
+
+            for (int ix = -1; ix <= 1; ix++)
+            {
+                for (int iz = -1; iz <= 1; iz++)
+                {
+                    Vector3 pt = center + right * (ix * halfW) + forward * (iz * halfD);
+                    if (IsNearTrack(pt, trackMargin)) return false;
+                    if (IsInStartingGrandstandZone(pt)) return false;
+                }
+            }
+            return true;
+        }
+
+        private void BuildHorizonMountains(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject mountainPrefab = cfg != null ? cfg.MountainRangePrefab : null;
+            int ringCount = (cfg != null && cfg.MountainRingCount > 0) ? cfg.MountainRingCount : 8;
+            float targetHeight = (cfg != null && cfg.MountainTargetHeight >= 20f) ? cfg.MountainTargetHeight : 145f;
+
+#if UNITY_EDITOR
+            if (mountainPrefab == null)
+                mountainPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Background/mountain_range_01.glb");
+#endif
+            EnableInstancingOnPrefab(mountainPrefab);
+
+            ComputeTrackXZBounds(out Vector3 center, out float maxHalfExtent, out _, out _);
+
+            if (mountainPrefab != null)
+            {
+                var mtnRoot = new GameObject("HorizonMountainRange").transform;
+                mtnRoot.SetParent(parent, false);
+
+                Bounds rawBounds = MeasurePrefabBounds(mountainPrefab);
+                float rawHeight = Mathf.Max(0.05f, rawBounds.size.y);
+                var rng = new System.Random(2026);
+
+                // Ring cleanly separated horizon mountains well outside mid-range foothills & city skylines!
+                bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+                int count = 8;
+                float baseRadius = maxHalfExtent + 770f;
+                float horizonHeight = targetHeight * 1.42f;
+                for (int i = 0; i < count; i++)
+                {
+                    float angle = (i / (float)count) * Mathf.PI * 2f;
+                    float radius = baseRadius + (float)rng.NextDouble() * 75f;
+                    Vector3 pos = center + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+
+                    float hVariation = Mathf.Lerp(0.88f, 1.26f, (float)rng.NextDouble());
+                    float uniformScale = (horizonHeight * hVariation) / rawHeight;
+
+                    // Cap horizontal span cleanly so adjacent horizon peaks NEVER overlap or clip into mid-range!
+                    float maxSpan = isHybrid ? 420f : 450f;
+                    float horizSpan = Mathf.Max(rawBounds.size.x, rawBounds.size.z) * uniformScale;
+                    if (horizSpan > maxSpan)
+                    {
+                        uniformScale *= (maxSpan / horizSpan);
+                    }
+
+                    float actualW = rawBounds.size.x * uniformScale;
+                    float actualD = rawBounds.size.z * uniformScale;
+                    float circumR = 0.5f * Mathf.Sqrt(actualW * actualW + actualD * actualD);
+
+                    if (OverlapsAnyFootprint(pos, circumR, extraPadding: 35f)) continue;
+
+                    Vector3 toCenter = center - pos;
+                    toCenter.y = 0f;
+                    float yawJitter = ((float)rng.NextDouble() - 0.5f) * 22f;
+                    Quaternion rot = Quaternion.LookRotation(toCenter.normalized, Vector3.up) * Quaternion.Euler(0f, yawJitter, 0f);
+
+                    SpawnGroundedBackgroundModel($"MountainRange_{i}", mtnRoot, mountainPrefab, rawBounds, pos, rot, uniformScale, -10f);
+                    RegisterFootprint(pos, circumR, SceneryKind.Mountain);
+                }
+                return;
+            }
+
+            // Procedural fallback if no mountain GLB is present
+            Material mountainMat = MaterialLibrary.CreateLit(new Color(0.28f, 0.34f, 0.42f), 0f, 0.12f);
+            Material peakMat = MaterialLibrary.CreateLit(new Color(0.84f, 0.87f, 0.92f), 0f, 0.2f);
+            var fallbackRng = new System.Random(2026);
+
+            int fallbackCount = 28;
+            for (int i = 0; i < fallbackCount; i++)
+            {
+                float angle = (i / (float)fallbackCount) * Mathf.PI * 2f;
+                float radius = (maxHalfExtent + 440f) + (float)fallbackRng.NextDouble() * 140f;
+                float h = 55f + (float)fallbackRng.NextDouble() * 85f;
+                float w = 85f + (float)fallbackRng.NextDouble() * 75f;
+
+                Vector3 pos = center + new Vector3(Mathf.Cos(angle) * radius, -4f, Mathf.Sin(angle) * radius);
+
+                var mtn = new GameObject($"Mountain_{i}");
+                mtn.transform.SetParent(parent, false);
+                mtn.transform.position = pos;
+                mtn.transform.rotation = Quaternion.Euler(0f, (float)fallbackRng.NextDouble() * 360f, 0f);
+
+                var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                body.transform.SetParent(mtn.transform, false);
+                body.transform.localPosition = new Vector3(0f, h * 0.38f, 0f);
+                body.transform.localRotation = Quaternion.Euler(0f, 45f, 18f);
+                body.transform.localScale = new Vector3(w, h, w);
+                body.GetComponent<Renderer>().sharedMaterial = mountainMat;
+                DestroyCollider(body);
+
+                if (h > 95f)
+                {
+                    var cap = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    cap.transform.SetParent(mtn.transform, false);
+                    cap.transform.localPosition = new Vector3(0f, h * 0.78f, 0f);
+                    cap.transform.localRotation = Quaternion.Euler(0f, 45f, 18f);
+                    cap.transform.localScale = new Vector3(w * 0.4f, h * 0.35f, w * 0.4f);
+                    cap.GetComponent<Renderer>().sharedMaterial = peakMat;
+                    DestroyCollider(cap);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Measures exact prefab world bounds while PRESERVING the prefab's own root rotation & scale
+        /// (critical for glTFast .glb imports which bake Z-up -> Y-up rotation on the prefab root!).
+        /// </summary>
+        private Bounds MeasurePrefabBounds(GameObject prefab)
+        {
+            if (prefab == null) return new Bounds(Vector3.zero, Vector3.one);
+            if (_boundsCache.TryGetValue(prefab, out Bounds cached))
+                return cached;
+
+            var probeRoot = new GameObject("_BoundsProbe");
+            probeRoot.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            probeRoot.transform.localScale = Vector3.one;
+
+            var inst = Instantiate(prefab, probeRoot.transform, false);
+            inst.transform.localPosition = Vector3.zero;
+            // DO NOT reset inst.transform.localRotation or inst.transform.localScale!
+
+            Bounds total = new Bounds(Vector3.zero, Vector3.one);
+            bool hasBounds = false;
+
+            var filters = inst.GetComponentsInChildren<MeshFilter>(true);
+            for (int i = 0; i < filters.Length; i++)
+            {
+                var mf = filters[i];
+                if (mf.sharedMesh == null) continue;
+                EncapsulateMeshBounds(mf.sharedMesh.bounds, mf.transform.localToWorldMatrix, ref total, ref hasBounds);
+            }
+
+            if (!hasBounds)
+            {
+                var skinned = inst.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                for (int i = 0; i < skinned.Length; i++)
+                {
+                    var smr = skinned[i];
+                    if (smr.sharedMesh != null)
+                        EncapsulateMeshBounds(smr.sharedMesh.bounds, smr.transform.localToWorldMatrix, ref total, ref hasBounds);
+                    else
+                    {
+                        if (!hasBounds) { total = smr.bounds; hasBounds = true; }
+                        else total.Encapsulate(smr.bounds);
+                    }
+                }
+            }
+
+            if (Application.isPlaying) Destroy(probeRoot);
+            else DestroyImmediate(probeRoot);
+
+            _boundsCache[prefab] = total;
+            return total;
+        }
+
+        private static void EncapsulateMeshBounds(Bounds meshBounds, Matrix4x4 l2w, ref Bounds total, ref bool hasBounds)
+        {
+            Vector3 min = meshBounds.min;
+            Vector3 max = meshBounds.max;
+            for (int c = 0; c < 8; c++)
+            {
+                Vector3 corner = new Vector3(
+                    (c & 1) == 0 ? min.x : max.x,
+                    (c & 2) == 0 ? min.y : max.y,
+                    (c & 4) == 0 ? min.z : max.z
+                );
+                Vector3 wp = l2w.MultiplyPoint3x4(corner);
+                if (!hasBounds)
+                {
+                    total = new Bounds(wp, Vector3.zero);
+                    hasBounds = true;
+                }
+                else
+                {
+                    total.Encapsulate(wp);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Instantiates a prefab inside a centered, uniformly scaled wrapper while strictly preserving
+        /// the prefab's native glTF/FBX root localRotation and localScale.
+        /// </summary>
+        private GameObject InstantiatePreservingPrefabTransform(GameObject prefab, Transform parent, Bounds rawBounds, float uniformScale)
+        {
+            return InstantiatePreservingPrefabTransform(prefab, parent, rawBounds, Vector3.one * uniformScale);
+        }
+
+        /// <summary>
+        /// Instantiates a prefab inside a centered, non-uniformly scaled wrapper while strictly preserving
+        /// the prefab's native glTF/FBX root localRotation and localScale.
+        /// </summary>
+        private GameObject InstantiatePreservingPrefabTransform(GameObject prefab, Transform parent, Bounds rawBounds, Vector3 scale)
+        {
+            var fitWrapper = new GameObject("ModelFitWrapper");
+            fitWrapper.transform.SetParent(parent, false);
+            fitWrapper.transform.localRotation = Quaternion.identity;
+            fitWrapper.transform.localScale = scale;
+            fitWrapper.transform.localPosition = new Vector3(
+                -rawBounds.center.x * scale.x,
+                -rawBounds.min.y * scale.y,
+                -rawBounds.center.z * scale.z
+            );
+
+            var inst = Instantiate(prefab, fitWrapper.transform, false);
+            inst.name = prefab.name;
+            inst.transform.localPosition = Vector3.zero;
+            return inst;
+        }
+
+        private void SpawnGroundedBackgroundModel(
+            string objName,
+            Transform parent,
+            GameObject prefab,
+            Bounds rawBounds,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            float uniformScale,
+            float groundSinkY)
+        {
+            SpawnGroundedBackgroundModel(objName, parent, prefab, rawBounds, worldPos, worldRot, Vector3.one * uniformScale, groundSinkY);
+        }
+
+        private void SpawnGroundedBackgroundModel(
+            string objName,
+            Transform parent,
+            GameObject prefab,
+            Bounds rawBounds,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Vector3 scale,
+            float groundSinkY)
+        {
+            var pivot = new GameObject(objName);
+            pivot.transform.SetParent(parent, false);
+            pivot.transform.SetPositionAndRotation(new Vector3(worldPos.x, groundSinkY, worldPos.z), worldRot);
+
+            var inst = InstantiatePreservingPrefabTransform(prefab, pivot.transform, rawBounds, scale);
+
+            // Strip colliders, cameras, lights, animators & disable shadows on distant scenery for max FPS
+            foreach (var col in inst.GetComponentsInChildren<Collider>(true))
+            {
+                if (Application.isPlaying) Destroy(col); else DestroyImmediate(col);
+            }
+            foreach (var cam in inst.GetComponentsInChildren<Camera>(true))
+            {
+                if (Application.isPlaying) Destroy(cam); else DestroyImmediate(cam);
+            }
+            foreach (var light in inst.GetComponentsInChildren<Light>(true))
+            {
+                if (Application.isPlaying) Destroy(light); else DestroyImmediate(light);
+            }
+            foreach (var anim in inst.GetComponentsInChildren<Animator>(true))
+            {
+                if (Application.isPlaying) Destroy(anim); else DestroyImmediate(anim);
+            }
+            foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
+            {
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+            }
+        }
+
+        private bool IsNearTrack(Vector3 worldPos, float minDist)
+        {
+            float minSqr = minDist * minDist;
+            var samples = Spline.Samples;
+            for (int i = 0; i < samples.Length; i += 2)
+            {
+                Vector3 d = samples[i].Position - worldPos;
+                d.y = 0f;
+                if (d.sqrMagnitude < minSqr) return true;
+            }
+            return false;
+        }
+
+        private static void DestroyCollider(GameObject go)
+        {
+            var col = go.GetComponent<Collider>();
+            if (col != null)
+            {
+                if (Application.isPlaying) Destroy(col);
+                else DestroyImmediate(col);
+            }
+        }
+    }
+}
