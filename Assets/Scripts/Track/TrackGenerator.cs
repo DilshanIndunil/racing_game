@@ -850,8 +850,8 @@ namespace RacingGame
             float outerOff = innerOff + 26.0f;
 
             Material shoulderMat = (CurrentTheme == TrackTheme.MetroCity)
-                ? MaterialLibrary.CreateLit(new Color(0.26f, 0.28f, 0.31f), 0.04f, 0.20f)
-                : MaterialLibrary.CreateLit(new Color(0.24f, 0.28f, 0.22f), 0f, 0.14f);
+                ? MaterialLibrary.CreateLit(new Color(0.24f, 0.26f, 0.29f), 0.04f, 0.22f)
+                : MaterialLibrary.CreateGravelShoulderMaterial();
             Material slopeGroundMat = (CurrentTheme == TrackTheme.MetroCity)
                 ? MaterialLibrary.CreateCityGroundMaterial()
                 : MaterialLibrary.CreateGrassMaterial();
@@ -1270,8 +1270,118 @@ namespace RacingGame
                 DestroyCollider(panel);
             }
 
+            // Real Motorsport Landmarks: 200m / 100m / 50m Braking Distance Boards + Red/White Tire Barrier Stacks!
+            BuildBrakingBoardsAndTireBarriers(parent.transform, chunks, postMat);
+
             SetLayerRecursively(parent, ResolveSceneryLayer("SceneryNear", DefaultNearLayer));
             CombineSpatialChunksAtRuntime(chunks);
+        }
+
+        private void BuildBrakingBoardsAndTireBarriers(Transform parent, Dictionary<Vector2Int, Transform> chunks, Material postMat)
+        {
+            Material whiteBoardMat = MaterialLibrary.CreateLit(new Color(0.95f, 0.96f, 0.98f), 0.05f, 0.35f);
+            Material stripeRedMat = MaterialLibrary.CreateLit(new Color(0.86f, 0.10f, 0.12f), 0.08f, 0.32f);
+            Material tireDarkMat = MaterialLibrary.CreateLit(new Color(0.08f, 0.085f, 0.095f), 0.04f, 0.22f);
+            Material tireWhiteMat = MaterialLibrary.CreateLit(new Color(0.92f, 0.93f, 0.94f), 0.04f, 0.28f);
+
+            float boardOffset = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.35f;
+            float tireOffset = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 1.55f;
+            float stepDist = Spline.TotalLength / Spline.SampleCount;
+
+            int cooldownSamples = 0;
+            for (int i = 0; i < Spline.SampleCount; i++)
+            {
+                if (cooldownSamples > 0)
+                {
+                    cooldownSamples--;
+                    continue;
+                }
+
+                // Detect significant braking corner entry (curvature peak ahead)
+                float curv = Spline.Samples[i].Curvature;
+                if (Mathf.Abs(curv) < 0.0115f) continue;
+
+                // Keep start/finish straight clean
+                float entryDist = Spline.Samples[i].Distance;
+                if (entryDist < 220f || entryDist > Spline.TotalLength - 120f) continue;
+
+                float outsideSide = curv > 0f ? -1f : 1f;
+
+                // Place 150m (3 red bars), 100m (2 red bars), and 50m (1 red bar) FIA-style braking boards on approach!
+                float[] markerDists = { 150f, 100f, 50f };
+                int[] barCounts = { 3, 2, 1 };
+                for (int m = 0; m < markerDists.Length; m++)
+                {
+                    TrackSample ms = Spline.GetSampleAtDistance(entryDist - markerDists[m]);
+                    Vector3 bPos = ms.Position + ms.Right * (outsideSide * boardOffset);
+                    Transform chunk = GetOrCreateSpatialChunk(parent, bPos, chunks, 140f);
+
+                    var boardRoot = new GameObject($"BrakeBoard_{i}_{barCounts[m]}");
+                    boardRoot.transform.SetParent(chunk, false);
+                    boardRoot.transform.position = bPos;
+                    boardRoot.transform.rotation = Quaternion.LookRotation(-ms.Forward, Vector3.up);
+
+                    // Metal support legs
+                    for (int leg = -1; leg <= 1; leg += 2)
+                    {
+                        var post = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                        post.transform.SetParent(boardRoot.transform, false);
+                        post.transform.localPosition = new Vector3(leg * 0.55f, 0.72f, 0f);
+                        post.transform.localScale = new Vector3(0.08f, 0.72f, 0.08f);
+                        var pmr = post.GetComponent<Renderer>();
+                        pmr.sharedMaterial = postMat;
+                        pmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        DestroyCollider(post);
+                    }
+
+                    // Crisp white reflective board
+                    var face = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    face.transform.SetParent(boardRoot.transform, false);
+                    face.transform.localPosition = new Vector3(0f, 1.48f, 0f);
+                    face.transform.localScale = new Vector3(1.45f, 0.92f, 0.08f);
+                    var fmr = face.GetComponent<Renderer>();
+                    fmr.sharedMaterial = whiteBoardMat;
+                    fmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    DestroyCollider(face);
+
+                    // 3 / 2 / 1 bold diagonal-style crimson FIA braking indicator bars facing approaching driver (+Z local)
+                    int bars = barCounts[m];
+                    float startY = 1.48f + (bars - 1) * 0.12f;
+                    for (int b = 0; b < bars; b++)
+                    {
+                        var stripe = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                        stripe.transform.SetParent(boardRoot.transform, false);
+                        stripe.transform.localPosition = new Vector3(0f, startY - b * 0.24f, 0.05f);
+                        stripe.transform.localScale = new Vector3(1.18f, 0.13f, 0.02f);
+                        var smr = stripe.GetComponent<Renderer>();
+                        smr.sharedMaterial = stripeRedMat;
+                        smr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        DestroyCollider(stripe);
+                    }
+                }
+
+                // Place alternating Red / White / Black FIA Tire Barrier Stacks along the outer apex guardrail
+                for (int t = -2; t <= 4; t += 2)
+                {
+                    TrackSample ts = Spline.GetSampleAtDistance(entryDist + t * stepDist * 2.2f);
+                    Vector3 tPos = ts.Position + ts.Right * (outsideSide * tireOffset);
+                    Transform tChunk = GetOrCreateSpatialChunk(parent, tPos, chunks, 140f);
+
+                    Material stackMat = ((t + 4) % 4 == 0) ? stripeRedMat : (Mathf.Abs(t) == 2 ? tireWhiteMat : tireDarkMat);
+                    var stack = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                    stack.name = $"TireStack_{i}_{t}";
+                    stack.transform.SetParent(tChunk, false);
+                    stack.transform.position = tPos + Vector3.up * 0.58f;
+                    stack.transform.localScale = new Vector3(1.18f, 0.58f, 1.18f);
+                    var tmr = stack.GetComponent<Renderer>();
+                    tmr.sharedMaterial = stackMat;
+                    tmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    DestroyCollider(stack);
+                }
+
+                // Skip next ~38 samples (~160m) before searching for the next major corner braking zone
+                cooldownSamples = 38;
+            }
         }
 
         private void BuildScenery()
@@ -1610,23 +1720,41 @@ namespace RacingGame
             {
                 if (Application.isPlaying) Destroy(anim); else DestroyImmediate(anim);
             }
+            // Subtle per-tree foliage color & aspect variation via MaterialPropertyBlock (preserves GPU Instancing!)
+            var mpb = new MaterialPropertyBlock();
+            float shade = Mathf.Lerp(0.76f, 1.14f, (float)rng.NextDouble());
+            float warmth = ((float)rng.NextDouble() - 0.5f) * 0.14f;
+            Color leafTint = new Color(
+                Mathf.Clamp01(shade + warmth * 0.8f),
+                Mathf.Clamp01(shade + 0.04f - Mathf.Abs(warmth) * 0.25f),
+                Mathf.Clamp01(shade * 0.88f - warmth * 0.5f),
+                1f);
+            mpb.SetColor("_BaseColor", leafTint);
+            mpb.SetColor("_Color", leafTint);
+
             foreach (var r in tree.GetComponentsInChildren<Renderer>(true))
             {
                 r.shadowCastingMode = castShadows
                     ? UnityEngine.Rendering.ShadowCastingMode.On
                     : UnityEngine.Rendering.ShadowCastingMode.Off;
                 r.receiveShadows = castShadows;
+                var sm = r.sharedMaterial;
+                if (sm != null && (sm.name.ToLowerInvariant().Contains("leav") || sm.name.ToLowerInvariant().Contains("foliage")))
+                {
+                    r.SetPropertyBlock(mpb);
+                }
             }
             SetLayerRecursively(tree, treeLayer);
 
             float yaw = (float)rng.NextDouble() * 360f;
             float tiltX = ((float)rng.NextDouble() - 0.5f) * 5f;
             float tiltZ = ((float)rng.NextDouble() - 0.5f) * 5f;
+            float widthJitter = Mathf.Lerp(0.88f, 1.14f, (float)rng.NextDouble());
 
             float yPos = groundY - 0.24f - rawMinY * uniformScale;
             tree.transform.position = new Vector3(pos.x, yPos, pos.z);
             tree.transform.rotation = Quaternion.Euler(tiltX, yaw, tiltZ);
-            tree.transform.localScale = Vector3.one * uniformScale;
+            tree.transform.localScale = new Vector3(uniformScale * widthJitter, uniformScale, uniformScale * widthJitter);
         }
 
         private struct BuildingMeshTemplate

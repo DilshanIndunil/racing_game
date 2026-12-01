@@ -821,43 +821,59 @@ namespace RacingGame
 
         private static void AttachNitroFlames(Transform bodyRoot, Bounds carBounds, ref CarVisualRefs refs)
         {
-            Material flameMat = MaterialLibrary.CreateEmissive(
-                new Color(0.2f, 0.85f, 1f), new Color(0.4f, 2.2f, 3.2f), 0.5f);
+            Material outerFlameMat = MaterialLibrary.CreateExhaustFlameMaterial(new Color(0.18f, 0.78f, 1.00f, 0.85f));
+            Material coreFlameMat = MaterialLibrary.CreateExhaustFlameMaterial(new Color(0.88f, 0.96f, 1.00f, 0.96f));
 
-            float rearZ = carBounds.min.z - 0.36f;
+            float rearZ = carBounds.min.z + 0.02f;
             float exhaustY = Mathf.Max(0.24f, carBounds.min.y + 0.28f);
             float xOffset = carBounds.extents.x * 0.42f;
 
             for (int i = 0; i < 2; i++)
             {
                 float x = (i == 0) ? -xOffset : xOffset;
-                var flame = CreateVisualMeshObject($"NitroFlame_{i}", MaterialLibrary.CapsuleMesh, flameMat, bodyRoot);
-                flame.transform.localPosition = new Vector3(x, exhaustY, rearZ);
-                flame.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-                flame.transform.localScale = new Vector3(0.20f, 0.52f, 0.20f);
-                flame.SetActive(false);
-                refs.NitroFlames[i] = flame;
+                var rootGo = new GameObject($"NitroFlame_{i}");
+                rootGo.transform.SetParent(bodyRoot, false);
+                rootGo.transform.localPosition = new Vector3(x, exhaustY, rearZ);
+                rootGo.transform.localRotation = Quaternion.identity;
+
+                // Outer translucent plasma cone
+                var outer = CreateVisualMeshObject("OuterJet", MaterialLibrary.ExhaustFlameMesh, outerFlameMat, rootGo.transform);
+                outer.transform.localScale = new Vector3(0.11f, 0.11f, 0.82f);
+
+                // Intense hot inner exhaust core
+                var core = CreateVisualMeshObject("InnerCore", MaterialLibrary.ExhaustFlameMesh, coreFlameMat, rootGo.transform);
+                core.transform.localScale = new Vector3(0.055f, 0.055f, 0.46f);
+
+                rootGo.SetActive(false);
+                refs.NitroFlames[i] = rootGo;
             }
         }
 
         private static void AttachBackfireFlashes(Transform bodyRoot, Bounds carBounds, ref CarVisualRefs refs)
         {
-            Material popMat = MaterialLibrary.CreateEmissive(
-                new Color(1f, 0.52f, 0.12f), new Color(4.5f, 1.8f, 0.35f), 0.5f);
+            Material outerPopMat = MaterialLibrary.CreateExhaustFlameMaterial(new Color(1.00f, 0.44f, 0.08f, 0.90f));
+            Material corePopMat = MaterialLibrary.CreateExhaustFlameMaterial(new Color(1.00f, 0.90f, 0.52f, 0.98f));
 
-            float rearZ = carBounds.min.z - 0.24f;
+            float rearZ = carBounds.min.z + 0.02f;
             float exhaustY = Mathf.Max(0.24f, carBounds.min.y + 0.28f);
             float xOffset = carBounds.extents.x * 0.42f;
 
             for (int i = 0; i < 2; i++)
             {
                 float x = (i == 0) ? -xOffset : xOffset;
-                var flash = CreateVisualMeshObject($"BackfireFlash_{i}", MaterialLibrary.CapsuleMesh, popMat, bodyRoot);
-                flash.transform.localPosition = new Vector3(x, exhaustY, rearZ);
-                flash.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-                flash.transform.localScale = new Vector3(0.18f, 0.36f, 0.18f);
-                flash.SetActive(false);
-                refs.BackfireFlashes[i] = flash;
+                var rootGo = new GameObject($"BackfireFlash_{i}");
+                rootGo.transform.SetParent(bodyRoot, false);
+                rootGo.transform.localPosition = new Vector3(x, exhaustY, rearZ);
+                rootGo.transform.localRotation = Quaternion.identity;
+
+                var outer = CreateVisualMeshObject("OuterPop", MaterialLibrary.ExhaustFlameMesh, outerPopMat, rootGo.transform);
+                outer.transform.localScale = new Vector3(0.10f, 0.10f, 0.56f);
+
+                var core = CreateVisualMeshObject("InnerPop", MaterialLibrary.ExhaustFlameMesh, corePopMat, rootGo.transform);
+                core.transform.localScale = new Vector3(0.05f, 0.05f, 0.30f);
+
+                rootGo.SetActive(false);
+                refs.BackfireFlashes[i] = rootGo;
             }
         }
 
@@ -904,6 +920,15 @@ namespace RacingGame
                 CarMeshBuilder.ConfigureSmokeParticleSystem(ps, smokeMat);
                 refs.DriftSmokeParticles[i] = ps;
             }
+
+            // Metallic spark burst system positioned dynamically at wall/car collision contact points!
+            Material sparkMat = MaterialLibrary.CreateExhaustFlameMaterial(new Color(1.0f, 0.85f, 0.35f, 1f));
+            var sparkGo = new GameObject("CollisionSparks");
+            sparkGo.transform.SetParent(root, false);
+            sparkGo.transform.localPosition = new Vector3(0f, 0.45f, 0f);
+            var sparkPs = sparkGo.AddComponent<ParticleSystem>();
+            CarMeshBuilder.ConfigureSparkParticleSystem(sparkPs, sparkMat);
+            refs.CollisionSparks = sparkPs;
         }
 
         private static void AttachContactShadow(Transform root, Bounds carBounds)
@@ -946,8 +971,10 @@ namespace RacingGame
             float lightY = Mathf.Clamp(carBounds.min.y + 0.62f, 0.52f, 0.85f);
             float xOff = carBounds.extents.x * 0.62f;
 
-            // Twin warm-white front Headlight SpotLights casting light cones onto the road ahead
+            // Twin warm-white front Headlight SpotLights + subtle volumetric beam cones visible during Sunset & Night!
             var headLights = new Light[2];
+            var beamCones = new GameObject[2];
+            Material beamConeMat = MaterialLibrary.CreateVolumetricLightConeMaterial(new Color(0.95f, 0.96f, 1.0f, 0.075f));
             for (int i = 0; i < 2; i++)
             {
                 float x = (i == 0) ? -xOff : xOff;
@@ -965,8 +992,16 @@ namespace RacingGame
                 spot.intensity = 24f;
                 spot.shadows = LightShadows.None;
                 headLights[i] = spot;
+
+                var cone = CreateVisualMeshObject($"HeadlightVolCone_{i}", MaterialLibrary.LightConeMesh, beamConeMat, bodyRoot);
+                cone.transform.localPosition = new Vector3(x, lightY - 0.02f, frontZ + 0.04f);
+                cone.transform.localRotation = Quaternion.Euler(6.5f, 0f, 0f);
+                cone.transform.localScale = new Vector3(1.0f, 1.0f, 11.5f);
+                cone.SetActive(false);
+                beamCones[i] = cone;
             }
             refs.HeadlightLights = headLights;
+            refs.HeadlightBeamCones = beamCones;
 
             // Rear crimson Brake Glow PointLight (flares bright red onto asphalt when braking)
             var brakeGo = new GameObject("BrakeGlowLight");

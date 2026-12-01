@@ -50,6 +50,7 @@ namespace RacingGame
 
         public TrackSpline Spline { get; private set; }
         public TrackGenerator TrackGen { get; private set; }
+        public RubberBandingManager RubberBanding { get; private set; }
         public TrackPreset[] TrackCatalog { get; private set; }
         public int SelectedTrackId { get; private set; } = 0;
         public CarPhysicsSpec[] CarCatalog { get; private set; }
@@ -139,6 +140,9 @@ namespace RacingGame
             SteeringSensitivity = PlayerTuningSettings.GetSteeringSensitivity(1);
             PlayerCarInput.SteeringSensitivity = SteeringSensitivity;
 
+            RubberBanding = GetComponent<RubberBandingManager>();
+            if (RubberBanding == null) RubberBanding = gameObject.AddComponent<RubberBandingManager>();
+
             SpawnCars();
             PlaceCarsOnGrid();
 
@@ -178,6 +182,9 @@ namespace RacingGame
             }
             _camera.SetCountdownFocus(null);
             if (_camera2 != null) _camera2.SetCountdownFocus(null);
+
+            RubberBanding = GetComponent<RubberBandingManager>();
+            if (RubberBanding == null) RubberBanding = gameObject.AddComponent<RubberBandingManager>();
 
             SpawnCars();
             PlaceCarsOnGrid();
@@ -384,6 +391,9 @@ namespace RacingGame
                 _countdownRoutine = null;
             }
 
+            RubberBanding = GetComponent<RubberBandingManager>();
+            if (RubberBanding == null) RubberBanding = gameObject.AddComponent<RubberBandingManager>();
+
             SpawnCars();
             PlaceCarsOnGrid();
             SyncCamerasAndAudio();
@@ -418,8 +428,22 @@ namespace RacingGame
             _carsRoot = new GameObject("Racers").transform;
             _carsRoot.SetParent(transform, false);
 
-            float[] aiSkills = { 0.96f, 0.93f, 0.90f };
-            float[] aiLanes = { -3.2f, 3.2f, -1.2f };
+            // 9 AI competitors with graduated pace & varied racing lines for authentic full-pack GT racing!
+            const int aiCompetitorCount = 9;
+            float[] aiSkills = { 0.985f, 0.970f, 0.955f, 0.940f, 0.925f, 0.910f, 0.895f, 0.880f, 0.865f };
+            float[] aiLanes = { -4.0f, 3.8f, -1.8f, 2.2f, -4.4f, 4.2f, -0.6f, 2.8f, -3.0f };
+            Color[] aiSwatchTints =
+            {
+                new Color(0.95f, 0.20f, 0.24f),
+                new Color(0.18f, 0.62f, 1.00f),
+                new Color(0.98f, 0.72f, 0.14f),
+                new Color(0.22f, 0.88f, 0.48f),
+                new Color(0.74f, 0.34f, 0.98f),
+                new Color(1.00f, 0.46f, 0.16f),
+                new Color(0.20f, 0.90f, 0.92f),
+                new Color(0.94f, 0.34f, 0.68f),
+                new Color(0.78f, 0.86f, 0.94f)
+            };
 
             // Spawn Player 1
             CarPhysicsSpec p1Spec = CarCatalog[SelectedPlayerCarId];
@@ -445,40 +469,48 @@ namespace RacingGame
                 Player2Car = p2Car;
             }
 
-            // Pick AI rivals: 3 AI in Single Player, 2 AI in Multiplayer (keeping 4-car grid!)
-            int aiNeeded = IsMultiplayer ? 2 : 3;
-            var rivalSpecs = new List<CarPhysicsSpec>();
-            for (int i = 0; i < CarCatalog.Length && rivalSpecs.Count < aiNeeded; i++)
+            // Pick 9 AI competitors cycling cleanly across all BMW models in the catalog
+            var rivalSpecs = new List<CarPhysicsSpec>(aiCompetitorCount);
+            // First pass: prioritize models different from human player(s)
+            for (int i = 0; i < CarCatalog.Length && rivalSpecs.Count < aiCompetitorCount; i++)
             {
                 if (i == SelectedPlayerCarId) continue;
                 if (IsMultiplayer && i == SelectedPlayer2CarId) continue;
                 rivalSpecs.Add(CarCatalog[i]);
             }
-            for (int i = 0; i < CarCatalog.Length && rivalSpecs.Count < aiNeeded; i++)
+            // Remaining slots: cycle cleanly across the entire BMW roster
+            int cycleCursor = 0;
+            while (rivalSpecs.Count < aiCompetitorCount && CarCatalog.Length > 0)
             {
-                if (i != SelectedPlayerCarId) rivalSpecs.Add(CarCatalog[i]);
+                rivalSpecs.Add(CarCatalog[cycleCursor % CarCatalog.Length]);
+                cycleCursor++;
             }
 
-            // Spawn AI rivals on the front rows (P1-P3 in Single Player, P1-P2 in Multiplayer)
+            // Spawn all 9 AI rivals ahead of the human player(s) on the staggered 2-wide F1 starting grid
             for (int i = 0; i < rivalSpecs.Count; i++)
             {
                 var spec = rivalSpecs[i];
-                var go = new GameObject($"AICar_{spec.DisplayName.Replace(" ", "")}");
+                var go = new GameObject($"AICar_{i + 1}_{spec.DisplayName.Replace(" ", "")}");
                 go.transform.SetParent(_carsRoot, false);
                 var aiCar = go.AddComponent<ArcadeCarController>();
                 aiCar.Initialize(Spline, spec, false, 0, enableRealtimeProbe: false);
+                aiCar.RacerName = $"{spec.DisplayName} #{i + 1}";
+                aiCar.BodyColor = aiSwatchTints[i % aiSwatchTints.Length];
+                go.AddComponent<AIEngineAudio>();
 
                 var ai = go.AddComponent<AICarDriver>();
-                float skill = i < aiSkills.Length ? aiSkills[i] : 0.92f;
+                float skill = i < aiSkills.Length ? aiSkills[i] : 0.90f;
                 float lane = i < aiLanes.Length ? aiLanes[i] : 0f;
-                ai.Initialize(Spline, PlayerCar, skill, lane, Player2Car);
+                ai.Initialize(Spline, PlayerCar, skill, lane, Player2Car, AllCars);
 
                 RegisterCar(aiCar);
             }
 
-            // Register human cars on the back row (P3 & P4 side-by-side in Multiplayer!)
+            // Register human cars on the back row (P10 in Single Player; P10 & P11 in Multiplayer!)
             RegisterCar(PlayerCar);
             if (Player2Car != null) RegisterCar(Player2Car);
+
+            if (RubberBanding != null) RubberBanding.BindRace(this);
         }
 
         private void RegisterCar(ArcadeCarController car)
@@ -491,9 +523,10 @@ namespace RacingGame
 
         private void PlaceCarsOnGrid()
         {
-            // Staggered 2x2 grid behind the start/finish line (d = 0)
-            float[] backDistances = { 7f, 12f, 17f, 22f };
-            float[] lateralOffsets = { -3.2f, 3.2f, -3.2f, 3.2f };
+            // Dynamic staggered 2-wide F1 starting grid supporting 10-11+ racers cleanly behind start/finish (d = 0)
+            const float firstRowBack = 7.0f;
+            const float staggerStepMeters = 5.6f; // 11.2m clear spacing in each column (zero overlap for 4.55m BMWs!)
+            const float gridHalfWidth = 3.4f;
 
             for (int i = 0; i < AllCars.Count; i++)
             {
@@ -501,10 +534,13 @@ namespace RacingGame
                 car.ControlsEnabled = false;
                 car.ResetRaceState();
 
-                float dist = Spline.TotalLength - backDistances[i];
+                float backDist = firstRowBack + i * staggerStepMeters;
+                float latOffset = (i % 2 == 0) ? -gridHalfWidth : gridHalfWidth;
+
+                float dist = Spline.TotalLength - backDist;
                 TrackSample s = Spline.GetSampleAtDistance(dist);
-                Vector3 pos = s.Position + s.Right * lateralOffsets[i] + Vector3.up * 0.15f;
-                Quaternion rot = Quaternion.LookRotation(s.Forward, Vector3.up);
+                Vector3 pos = s.Position + s.Right * latOffset + s.Up * 0.16f;
+                Quaternion rot = Quaternion.LookRotation(s.Forward, s.Up);
 
                 car.PlaceAt(pos, rot);
                 car.RacePosition = i + 1;
@@ -516,6 +552,7 @@ namespace RacingGame
 
             TrackGen.SetStartLights(0, false);
             if (TrackGen.StarterGirl != null) TrackGen.StarterGirl.ResetToStartGrid();
+            if (RubberBanding != null) RubberBanding.ResetState();
         }
 
         public void StartNewRace()
@@ -711,6 +748,10 @@ namespace RacingGame
             {
                 RaceElapsedTime += Time.deltaTime;
                 UpdateRaceProgress();
+                if (RubberBanding != null)
+                {
+                    RubberBanding.Tick(Time.deltaTime);
+                }
                 if (_timeOfDay != null)
                 {
                     _timeOfDay.TickRacingCycle(Time.deltaTime);
@@ -839,6 +880,55 @@ namespace RacingGame
             for (int r = 0; r < sorted.Count; r++)
             {
                 sorted[r].RacePosition = r + 1;
+            }
+
+            UpdateSlipstreamDrafting(Time.deltaTime);
+        }
+
+        /// <summary>
+        /// Computes realistic aerodynamic slipstream (drafting / aero tow) when a racer tucks closely
+        /// behind another car at high speed (> 115 km/h), enabling authentic slingshot overtakes!
+        /// </summary>
+        private void UpdateSlipstreamDrafting(float dt)
+        {
+            for (int i = 0; i < AllCars.Count; i++)
+            {
+                var car = AllCars[i];
+                if (car == null || car.HasFinished || car.CurrentSpeed < 32f)
+                {
+                    if (car != null) car.SetSlipstreamIntensity(Mathf.MoveTowards(car.SlipstreamIntensity, 0f, dt * 3f));
+                    continue;
+                }
+
+                float bestDraft = 0f;
+                Vector3 pos = car.transform.position;
+                Vector3 fwd = car.transform.forward;
+                Vector3 right = car.transform.right;
+
+                for (int j = 0; j < AllCars.Count; j++)
+                {
+                    if (i == j) continue;
+                    var lead = AllCars[j];
+                    if (lead == null || lead.HasFinished || lead.CurrentSpeed < 28f) continue;
+
+                    Vector3 delta = lead.transform.position - pos;
+                    float aheadDist = Vector3.Dot(delta, fwd);
+                    if (aheadDist < 5.0f || aheadDist > 28.0f) continue;
+
+                    float lateralOff = Mathf.Abs(Vector3.Dot(delta, right));
+                    if (lateralOff > 2.4f) continue;
+
+                    float headingAlign = Vector3.Dot(fwd, lead.transform.forward);
+                    if (headingAlign < 0.85f) continue;
+
+                    float distFactor = 1f - Mathf.Clamp01((aheadDist - 7f) / 21f);
+                    float latFactor = 1f - Mathf.Clamp01(lateralOff / 2.4f);
+                    float speedFactor = Mathf.Clamp01((car.CurrentSpeed - 32f) / 26f);
+                    float draft = distFactor * latFactor * speedFactor;
+                    if (draft > bestDraft) bestDraft = draft;
+                }
+
+                car.SetSlipstreamIntensity(Mathf.Lerp(car.SlipstreamIntensity, bestDraft, dt * 4.5f));
             }
         }
 

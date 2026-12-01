@@ -19,10 +19,13 @@ namespace RacingGame
 
         private Camera _leftCam;
         private Camera _rightCam;
+        private Camera _centerCam;
         private RenderTexture _leftRT;
         private RenderTexture _rightRT;
+        private RenderTexture _centerRT;
         private Material _leftMat;
         private Material _rightMat;
+        private Material _centerMat;
         private GameObject _mirrorsVisualRoot;
         private bool _active;
         private int _frameToggle;
@@ -35,20 +38,30 @@ namespace RacingGame
             Camera rightCam,
             Renderer leftGlassRenderer,
             Renderer rightGlassRenderer,
-            GameObject mirrorsVisualRoot)
+            GameObject mirrorsVisualRoot,
+            Camera centerCam = null,
+            Renderer centerGlassRenderer = null)
         {
             _leftCam = leftCam;
             _rightCam = rightCam;
+            _centerCam = centerCam;
             _mirrorsVisualRoot = mirrorsVisualRoot;
 
-            _leftRT = CreateMirrorRT("SideMirrorRT_Left");
-            _rightRT = CreateMirrorRT("SideMirrorRT_Right");
+            _leftRT = CreateMirrorRT("SideMirrorRT_Left", MirrorWidth, MirrorHeight);
+            _rightRT = CreateMirrorRT("SideMirrorRT_Right", MirrorWidth, MirrorHeight);
 
-            ConfigureMirrorCamera(_leftCam, _leftRT);
-            ConfigureMirrorCamera(_rightCam, _rightRT);
+            ConfigureMirrorCamera(_leftCam, _leftRT, 52f);
+            ConfigureMirrorCamera(_rightCam, _rightRT, 52f);
 
             _leftMat = ApplyMirrorMaterial(leftGlassRenderer, _leftRT);
             _rightMat = ApplyMirrorMaterial(rightGlassRenderer, _rightRT);
+
+            if (_centerCam != null && centerGlassRenderer != null)
+            {
+                _centerRT = CreateMirrorRT("CenterMirrorRT", 256, 96);
+                ConfigureMirrorCamera(_centerCam, _centerRT, 46f);
+                _centerMat = ApplyMirrorMaterial(centerGlassRenderer, _centerRT);
+            }
 
             SetActive(false);
         }
@@ -61,9 +74,10 @@ namespace RacingGame
 
             if (active)
             {
-                // Prime both mirrors immediately on entering First-Person so neither mirror starts black
+                // Prime all mirrors immediately on entering First-Person so none start black
                 RenderMirrorSafe(_leftCam);
                 RenderMirrorSafe(_rightCam);
+                RenderMirrorSafe(_centerCam);
                 _renderTimer = QualityStepInterval;
             }
         }
@@ -76,12 +90,16 @@ namespace RacingGame
             if (_renderTimer > 0f) return;
             _renderTimer = QualityStepInterval;
 
-            // Stagger Left & Right mirror updates on alternating frames (half GPU cost, silky ~30 FPS per mirror!)
+            // Round-robin stagger across Left -> Right -> Center (always max 1 tiny mirror render per step!)
+            int count = _centerCam != null ? 3 : 2;
+            int slot = _frameToggle % count;
             _frameToggle++;
-            if ((_frameToggle & 1) == 0)
+            if (slot == 0)
                 RenderMirrorSafe(_leftCam);
-            else
+            else if (slot == 1)
                 RenderMirrorSafe(_rightCam);
+            else
+                RenderMirrorSafe(_centerCam);
         }
 
         private static void RenderMirrorSafe(Camera cam)
@@ -90,9 +108,9 @@ namespace RacingGame
             cam.Render();
         }
 
-        private static RenderTexture CreateMirrorRT(string rtName)
+        private static RenderTexture CreateMirrorRT(string rtName, int width, int height)
         {
-            var rt = new RenderTexture(MirrorWidth, MirrorHeight, 16, RenderTextureFormat.Default)
+            var rt = new RenderTexture(width, height, 16, RenderTextureFormat.Default)
             {
                 name = rtName,
                 antiAliasing = 1,
@@ -105,14 +123,14 @@ namespace RacingGame
             return rt;
         }
 
-        private static void ConfigureMirrorCamera(Camera cam, RenderTexture rt)
+        private static void ConfigureMirrorCamera(Camera cam, RenderTexture rt, float fov)
         {
             if (cam == null) return;
 
             cam.enabled = false; // Manual throttled Render() only — zero cost when inactive!
             cam.targetTexture = rt;
             cam.clearFlags = CameraClearFlags.Skybox;
-            cam.fieldOfView = 52f;
+            cam.fieldOfView = fov;
             cam.nearClipPlane = 0.25f;
             cam.farClipPlane = 280f;
             cam.allowHDR = false;
@@ -179,6 +197,7 @@ namespace RacingGame
         {
             if (_leftCam != null) _leftCam.targetTexture = null;
             if (_rightCam != null) _rightCam.targetTexture = null;
+            if (_centerCam != null) _centerCam.targetTexture = null;
 
             if (_leftRT != null)
             {
@@ -192,6 +211,12 @@ namespace RacingGame
                 Destroy(_rightRT);
                 _rightRT = null;
             }
+            if (_centerRT != null)
+            {
+                _centerRT.Release();
+                Destroy(_centerRT);
+                _centerRT = null;
+            }
             if (_leftMat != null)
             {
                 Destroy(_leftMat);
@@ -201,6 +226,11 @@ namespace RacingGame
             {
                 Destroy(_rightMat);
                 _rightMat = null;
+            }
+            if (_centerMat != null)
+            {
+                Destroy(_centerMat);
+                _centerMat = null;
             }
         }
     }

@@ -390,34 +390,34 @@ namespace RacingGame
 
             var fCard = CreateGlassCard("P2FinishCard", _p2FinishOverlay.transform,
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                Vector2.zero, new Vector2(640f, 470f));
+                Vector2.zero, new Vector2(650f, 630f));
             AddAccentStrip(fCard.transform, new Color(0.18f, 0.84f, 1f), true);
 
-            _p2FinishHeadline = CreateText("P2FinishHeadline", fCard.transform, "PLAYER 2 FINISHED!", 48, _boldFont,
+            _p2FinishHeadline = CreateText("P2FinishHeadline", fCard.transform, "PLAYER 2 FINISHED!", 44, _boldFont,
                 new Color(0.32f, 0.94f, 1f), TextAnchor.MiddleCenter,
-                new Vector2(0f, -28f), new Vector2(580f, 70f), new Vector2(0.5f, 1f));
+                new Vector2(0f, -22f), new Vector2(590f, 60f), new Vector2(0.5f, 1f));
 
-            _p2FinishBestLap = CreateText("P2FinishBestLap", fCard.transform, "P2 BEST LAP: --:--.--", 22, _font,
+            _p2FinishBestLap = CreateText("P2FinishBestLap", fCard.transform, "P2 BEST LAP: --:--.--", 20, _font,
                 new Color(0.75f, 0.92f, 1f), TextAnchor.MiddleCenter,
-                new Vector2(0f, -96f), new Vector2(520f, 34f), new Vector2(0.5f, 1f));
+                new Vector2(0f, -82f), new Vector2(540f, 30f), new Vector2(0.5f, 1f));
 
-            int maxRows = 4;
+            int maxRows = 11;
             _p2ResultRows = new Text[maxRows];
             _p2ResultSwatches = new Image[maxRows];
             for (int i = 0; i < maxRows; i++)
             {
-                float y = -150f - i * 58f;
+                float y = -124f - i * 40f;
                 var rowBg = CreatePanel($"P2ResultRow_{i}", fCard.transform, new Color(0.09f, 0.12f, 0.18f, 0.88f),
                     new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
-                    new Vector2(0f, y), new Vector2(550f, 48f));
+                    new Vector2(0f, y), new Vector2(575f, 35f));
 
                 var sw = CreatePanel($"P2Swatch_{i}", rowBg.transform, Color.white,
                     new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-                    new Vector2(14f, 0f), new Vector2(12f, 30f));
+                    new Vector2(12f, 0f), new Vector2(10f, 22f));
                 _p2ResultSwatches[i] = sw.GetComponent<Image>();
 
-                _p2ResultRows[i] = CreateText($"P2RowText_{i}", rowBg.transform, "", 23, _boldFont, Color.white,
-                    TextAnchor.MiddleLeft, new Vector2(40f, 0f), new Vector2(495f, 42f), new Vector2(0f, 0.5f));
+                _p2ResultRows[i] = CreateText($"P2RowText_{i}", rowBg.transform, "", 19, _boldFont, Color.white,
+                    TextAnchor.MiddleLeft, new Vector2(34f, 0f), new Vector2(528f, 32f), new Vector2(0f, 0.5f));
             }
 
             CreateText("P2FinishNote", fCard.transform, "USE MONITOR 1 TO RACE AGAIN OR RETURN TO MENU", 15, _boldFont,
@@ -1790,43 +1790,43 @@ namespace RacingGame
 
             var card = CreateGlassCard("FinishCard", _finishPanel.transform,
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                Vector2.zero, new Vector2(660f, 520f));
+                Vector2.zero, new Vector2(680f, 690f));
 
             AddAccentStrip(card.transform, new Color(1f, 0.78f, 0.12f), true);
 
-            _finishHeadline = CreateText("FinishHeadline", card.transform, "1ST PLACE!", 54, _boldFont, new Color(1f, 0.84f, 0.16f),
-                TextAnchor.MiddleCenter, new Vector2(0f, -26f), new Vector2(620f, 74f), new Vector2(0.5f, 1f));
+            _finishHeadline = CreateText("FinishHeadline", card.transform, "1ST PLACE!", 48, _boldFont, new Color(1f, 0.84f, 0.16f),
+                TextAnchor.MiddleCenter, new Vector2(0f, -20f), new Vector2(640f, 62f), new Vector2(0.5f, 1f));
 
-            _finishBestLap = CreateText("FinishBestLap", card.transform, "BEST LAP: 00:00.00", 21, _font, new Color(0.52f, 0.9f, 1f),
-                TextAnchor.MiddleCenter, new Vector2(0f, -98f), new Vector2(600f, 34f), new Vector2(0.5f, 1f));
+            _finishBestLap = CreateText("FinishBestLap", card.transform, "BEST LAP: 00:00.00", 20, _font, new Color(0.52f, 0.9f, 1f),
+                TextAnchor.MiddleCenter, new Vector2(0f, -80f), new Vector2(620f, 30f), new Vector2(0.5f, 1f));
 
-            int maxRows = 4;
+            int maxRows = 11;
             _resultRows = new Text[maxRows];
             _resultSwatches = new Image[maxRows];
 
             for (int i = 0; i < maxRows; i++)
             {
-                float y = -152f - i * 58f;
+                float y = -120f - i * 42f;
                 var rowBg = CreatePanel($"ResultRow_{i}", card.transform, new Color(0.09f, 0.12f, 0.18f, 0.88f),
                     new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
-                    new Vector2(0f, y), new Vector2(570f, 48f));
+                    new Vector2(0f, y), new Vector2(600f, 36f));
 
                 var swatchGo = CreatePanel($"Swatch_{i}", rowBg.transform, Color.white,
                     new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-                    new Vector2(14f, 0f), new Vector2(12f, 30f));
+                    new Vector2(12f, 0f), new Vector2(10f, 22f));
                 _resultSwatches[i] = swatchGo.GetComponent<Image>();
 
-                _resultRows[i] = CreateText($"RowText_{i}", rowBg.transform, "", 23, _boldFont, Color.white,
-                    TextAnchor.MiddleLeft, new Vector2(40f, 0f), new Vector2(515f, 42f), new Vector2(0f, 0.5f));
+                _resultRows[i] = CreateText($"RowText_{i}", rowBg.transform, "", 19, _boldFont, Color.white,
+                    TextAnchor.MiddleLeft, new Vector2(34f, 0f), new Vector2(552f, 32f), new Vector2(0f, 0.5f));
             }
 
             CreateButton("RaceAgainBtn", card.transform, "RACE AGAIN",
-                new Vector2(0.5f, 0f), new Vector2(-120f, 54f), new Vector2(220f, 58f),
-                new Color(0.92f, 0.16f, 0.22f), 24, () => _race.StartNewRace());
+                new Vector2(0.5f, 0f), new Vector2(-120f, 44f), new Vector2(220f, 52f),
+                new Color(0.92f, 0.16f, 0.22f), 22, () => _race.StartNewRace());
 
             CreateButton("FinishMenuBtn", card.transform, "MAIN MENU",
-                new Vector2(0.5f, 0f), new Vector2(120f, 54f), new Vector2(220f, 58f),
-                new Color(0.24f, 0.28f, 0.36f), 24, () => ReturnToLandingMenu());
+                new Vector2(0.5f, 0f), new Vector2(120f, 44f), new Vector2(220f, 52f),
+                new Color(0.24f, 0.28f, 0.36f), 22, () => ReturnToLandingMenu());
         }
 
         private void HandleStateChanged(RaceState state)
@@ -1922,18 +1922,20 @@ namespace RacingGame
             var standings = _race.GetStandings();
             for (int i = 0; i < _resultRows.Length; i++)
             {
-                if (i >= standings.Count)
-                {
-                    _resultRows[i].text = "";
-                    if (_p2ResultRows != null && i < _p2ResultRows.Length) _p2ResultRows[i].text = "";
-                    continue;
-                }
+                bool hasEntry = i < standings.Count;
+                if (_resultRows[i].transform.parent != null)
+                    _resultRows[i].transform.parent.gameObject.SetActive(hasEntry);
+                if (_p2ResultRows != null && i < _p2ResultRows.Length && _p2ResultRows[i].transform.parent != null)
+                    _p2ResultRows[i].transform.parent.gameObject.SetActive(hasEntry);
+
+                if (!hasEntry) continue;
 
                 var c = standings[i];
                 string tag = (c.PlayerIndex == 1) ? (mp ? " (P1)" : " (YOU)")
                            : (c.PlayerIndex == 2) ? " (P2)"
                            : "";
-                string rowLine = $"{RaceManager.FormatOrdinal(c.RacePosition),-5}  {c.RacerName + tag,-17}  {RaceManager.FormatTime(c.FinishTime)}";
+                string timeStr = c.HasFinished ? RaceManager.FormatTime(c.FinishTime) : "RACING";
+                string rowLine = $"{RaceManager.FormatOrdinal(c.RacePosition),-5}  {c.RacerName + tag,-20}  {timeStr}";
                 Color rowColor = (c.PlayerIndex == 1) ? new Color(1f, 0.88f, 0.35f)
                                : (c.PlayerIndex == 2) ? new Color(0.35f, 0.94f, 1f)
                                : Color.white;

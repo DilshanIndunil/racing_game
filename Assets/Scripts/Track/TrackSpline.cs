@@ -140,6 +140,33 @@ namespace RacingGame
                 float signedAngle = Vector3.SignedAngle(f1, f2, Vector3.up) * Mathf.Deg2Rad;
                 Samples[i].Curvature = signedAngle / (4f * stepDist);
             }
+
+            // Apply smooth realistic corner banking (superelevation up to 5.0 deg inward) on sweeping bends,
+            // keeping the Start/Finish straight perfectly level for the race grid!
+            for (int i = 0; i < SampleCount; i++)
+            {
+                float tNorm = Samples[i].NormalizedT;
+                float gridFlatFade = Mathf.Clamp01(Mathf.Min(tNorm, 1f - tNorm) / 0.045f);
+                if (gridFlatFade <= 0.001f) continue;
+
+                float avgCurv = 0f;
+                const int smoothHalf = 9;
+                for (int k = -smoothHalf; k <= smoothHalf; k++)
+                {
+                    avgCurv += Samples[(i + k + SampleCount) % SampleCount].Curvature;
+                }
+                avgCurv /= (smoothHalf * 2 + 1);
+
+                // Positive curvature = turning RIGHT -> right edge tilts down (-bankDeg around +Forward)
+                float bankDeg = Mathf.Clamp(avgCurv * 260f, -5.0f, 5.0f) * gridFlatFade;
+                if (Mathf.Abs(bankDeg) < 0.05f) continue;
+
+                Quaternion bankRot = Quaternion.AngleAxis(-bankDeg, Samples[i].Forward);
+                Vector3 bankedRight = (bankRot * Samples[i].Right).normalized;
+                Vector3 bankedUp = Vector3.Cross(Samples[i].Forward, bankedRight).normalized;
+                Samples[i].Right = bankedRight;
+                Samples[i].Up = bankedUp;
+            }
         }
 
         private Vector3 EvaluateRaw(float t)
@@ -181,8 +208,9 @@ namespace RacingGame
 
             Vector3 pos = Vector3.Lerp(a.Position, b.Position, frac);
             Vector3 fwd = Vector3.Slerp(a.Forward, b.Forward, frac).normalized;
-            Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
-            Vector3 up = Vector3.Cross(fwd, right).normalized;
+            Vector3 up = Vector3.Slerp(a.Up, b.Up, frac).normalized;
+            Vector3 right = Vector3.Cross(up, fwd).normalized;
+            up = Vector3.Cross(fwd, right).normalized;
 
             return new TrackSample
             {

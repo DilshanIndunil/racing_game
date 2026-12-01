@@ -31,6 +31,10 @@ namespace RacingGame
 
         public float MaxSpeed => Spec != null ? Spec.TopSpeedMs : 80f;
 
+        // Smooth runtime catch-up multipliers managed by RubberBandingManager (1.0 = exact base pace)
+        public float RubberBandSpeedMultiplier { get; set; } = 1f;
+        public float RubberBandAccelMultiplier { get; set; } = 1f;
+
         // Control inputs (set by PlayerCarInput or AICarDriver)
         public float ThrottleInput { get; set; }   // -1..1
         public float SteerInput { get; set; }      // -1..1
@@ -56,6 +60,13 @@ namespace RacingGame
         public Transform CockpitCameraAnchor => _visuals.CockpitCameraAnchor;
         public Transform VisualBodyTransform => _visuals.VisualBody;
         public bool IsCockpitViewActive { get; private set; }
+        public float LongitudinalAccelG => _longitudinalAccel / Gravity;
+        public float LateralAccelG => _lateralAccel / Gravity;
+        public float SurfaceRumbleAmount { get; private set; }
+        public bool IsOnCurbSurface { get; private set; }
+        public bool IsOffTrackSurface { get; private set; }
+        public float SlipstreamIntensity { get; private set; }
+        public void SetSlipstreamIntensity(float value) => SlipstreamIntensity = Mathf.Clamp01(value);
 
         // Race Progress (updated by RaceManager)
         public int CurrentLap { get; set; } = 1;
@@ -299,6 +310,12 @@ namespace RacingGame
             CurrentLapStartTime = 0f;
             CompletedLapTimes.Clear();
             IsWrongWay = false;
+            RubberBandSpeedMultiplier = 1f;
+            RubberBandAccelMultiplier = 1f;
+            SlipstreamIntensity = 0f;
+            SurfaceRumbleAmount = 0f;
+            IsOnCurbSurface = false;
+            IsOffTrackSurface = false;
             Nitro = MaxNitro * 0.65f;
             _boostPadTimer = 0f;
             _smoothedThrottle = 0f;
@@ -468,6 +485,9 @@ namespace RacingGame
                 accelPowerMult = Mathf.Lerp(0.68f, 1.32f, Mathf.InverseLerp(0.50f, 1.50f, accelSetting));
             }
 
+            // Apply smooth rubber-banding acceleration scaling (AI lead slowdown or subtle trailing player assist)
+            accelPowerMult *= Mathf.Clamp(RubberBandAccelMultiplier, 0.70f, 1.15f);
+
             _smoothedThrottle = Mathf.MoveTowards(_smoothedThrottle, targetAccel, Spec.ThrottleResponse * accelRampMult * dt);
             _smoothedBrake = Mathf.MoveTowards(_smoothedBrake, targetBrake, 8.5f * dt);
             IsBraking = ControlsEnabled && (targetBrake > 0.05f || (wantReverse && forwardSpeed > 0.2f));
@@ -488,10 +508,31 @@ namespace RacingGame
             else if (ControlsEnabled)
                 Nitro = Mathf.Min(MaxNitro, Nitro + NitroPassiveChargeRate * dt);
 
-            // Real aerodynamic forces: F = 0.5 * rho * C * A * v^2
+            // Detect road surface zone (Asphalt vs Red/White Curb vs Off-Track Gravel/Grass)
+            if (_spline != null && _spline.Samples != null && _spline.Samples.Length > 0)
+            {
+                _splineHint = _spline.FindClosestSampleIndex(transform.position, _splineHint);
+                TrackSample nearest = _spline.Samples[_splineHint];
+                float latDist = Mathf.Abs(Vector3.Dot(transform.position - nearest.Position, nearest.Right));
+                float halfRoad = _spline.RoadWidth * 0.5f;
+                float curbOuter = halfRoad + _spline.CurbWidth + 0.15f;
+                IsOnCurbSurface = IsGrounded && latDist > (halfRoad - 0.35f) && latDist <= curbOuter;
+                IsOffTrackSurface = IsGrounded && latDist > curbOuter;
+                float targetRumble = IsOffTrackSurface ? 0.78f : (IsOnCurbSurface ? 0.48f : 0f);
+                SurfaceRumbleAmount = Mathf.Lerp(SurfaceRumbleAmount, targetRumble, dt * 14f);
+            }
+            else
+            {
+                IsOnCurbSurface = false;
+                IsOffTrackSurface = false;
+                SurfaceRumbleAmount = 0f;
+            }
+
+            // Real aerodynamic forces: F = 0.5 * rho * C * A * v^2 (reduced smoothly while drafting in a rival's slipstream!)
             float vAbs = Mathf.Abs(forwardSpeed);
             float v2 = vAbs * vAbs;
-            float aeroDragN = 0.5f * AirDensity * Spec.DragCoeff * Spec.FrontalArea * v2;
+            float slipstreamDragMult = 1f - SlipstreamIntensity * 0.22f;
+            float aeroDragN = 0.5f * AirDensity * Spec.DragCoeff * slipstreamDragMult * Spec.FrontalArea * v2;
             float aeroDownforceN = 0.5f * AirDensity * Spec.DownforceCoeff * Spec.FrontalArea * v2;
 
             // --- Dynamic Front / Rear Weight Transfer ---
@@ -505,8 +546,10 @@ namespace RacingGame
                 staticWeightN * 0.22f, staticWeightN * 0.82f);
 
             float totalNormalLoadN = frontLoadN + rearLoadN;
-            float frontMaxGripN = frontLoadN * Spec.TireGripMu;
-            float rearMaxGripN = rearLoadN * Spec.TireGripMu;
+            // Realistic surface friction: gravel/grass shoulder reduces grip while asphalt stays sharp
+            float surfaceGripMult = IsOffTrackSurface ? 0.74f : (IsOnCurbSurface ? 0.94f : 1.0f);
+            float frontMaxGripN = frontLoadN * Spec.TireGripMu * surfaceGripMult;
+            float rearMaxGripN = rearLoadN * Spec.TireGripMu * surfaceGripMult;
 
             // Update 6-speed gearbox & RPM
             UpdateTransmissionAndRpm(forwardSpeed, wantReverse, dt);
@@ -554,7 +597,9 @@ namespace RacingGame
                     float rawDriveForceN = wheelTorqueNm / Spec.WheelRadius;
 
                     float downhillSpeedBonus = Mathf.Clamp(-fwd.y, 0f, 0.30f) * 0.48f;
-                    float speedCap = (IsBoosting ? Spec.TopSpeedMs * 1.16f : Spec.TopSpeedMs * 1.03f) * (1f + downhillSpeedBonus);
+                    float slipstreamTopBonus = SlipstreamIntensity * 0.038f;
+                    float rbSpeedMult = Mathf.Clamp(RubberBandSpeedMultiplier, 0.75f, 1.15f);
+                    float speedCap = (IsBoosting ? Spec.TopSpeedMs * 1.16f : Spec.TopSpeedMs * 1.03f) * rbSpeedMult * (1f + downhillSpeedBonus + slipstreamTopBonus);
                     if (forwardSpeed > speedCap)
                     {
                         float over = Mathf.Clamp01((forwardSpeed - speedCap) / 6f);
@@ -585,7 +630,7 @@ namespace RacingGame
                 if (_smoothedBrake > 0.01f && forwardSpeed > 0.1f)
                 {
                     float requestedBrakeN = Spec.MaxBrakeForceN * _smoothedBrake;
-                    float absGripLimitN = totalNormalLoadN * Spec.TireGripMu * 1.14f;
+                    float absGripLimitN = totalNormalLoadN * Spec.TireGripMu * surfaceGripMult * 1.14f;
                     longitudinalForceN -= Mathf.Min(requestedBrakeN, absGripLimitN);
 
                     // Heat up brake rotors proportionally to braking power * speed!
@@ -604,10 +649,11 @@ namespace RacingGame
                     }
                 }
 
-                // 3. Aero Drag + Rolling Resistance + Real Slope Gravity (uphill pull & downhill pallam boost!)
+                // 3. Aero Drag + Surface Rolling Resistance (extra gravel/grass drag off-track!) + Real Slope Gravity
                 if (vAbs > 0.05f)
                 {
-                    float rollResN = RollingResistanceCoeff * totalNormalLoadN;
+                    float surfaceRollMult = IsOffTrackSurface ? 2.45f : (IsOnCurbSurface ? 1.18f : 1.0f);
+                    float rollResN = RollingResistanceCoeff * surfaceRollMult * totalNormalLoadN;
                     longitudinalForceN -= Mathf.Sign(forwardSpeed) * (aeroDragN + rollResN);
                 }
 
@@ -1038,20 +1084,42 @@ namespace RacingGame
                 }
             }
 
+            if (_visuals.HeadlightBeamCones != null)
+            {
+                bool showCones = (nightFactor + sunsetFactor * 0.40f) >= 0.16f && !IsCockpitViewActive;
+                for (int i = 0; i < _visuals.HeadlightBeamCones.Length; i++)
+                {
+                    var cone = _visuals.HeadlightBeamCones[i];
+                    if (cone != null && cone.activeSelf != showCones) cone.SetActive(showCones);
+                }
+            }
+
+            if (_visuals.CockpitNightGlowLight != null)
+            {
+                bool showDashGlow = IsCockpitViewActive && lowLightEnv;
+                if (_visuals.CockpitNightGlowLight.enabled != showDashGlow)
+                    _visuals.CockpitNightGlowLight.enabled = showDashGlow;
+                if (showDashGlow)
+                    _visuals.CockpitNightGlowLight.intensity = 0.25f + nightFactor * 0.65f + sunsetFactor * 0.25f;
+            }
+
             if (_visuals.NitroFlames != null)
             {
-                float flicker = 0.85f + Mathf.Sin(Time.time * 55f) * 0.22f;
+                float flicker = 0.84f + Mathf.Sin(Time.time * 62f) * 0.18f + Mathf.Cos(Time.time * 97f) * 0.08f;
                 for (int i = 0; i < _visuals.NitroFlames.Length; i++)
                 {
                     var flame = _visuals.NitroFlames[i];
                     if (flame == null) continue;
-                    flame.SetActive(IsBoosting);
+                    if (flame.activeSelf != IsBoosting) flame.SetActive(IsBoosting);
                     if (IsBoosting)
-                        flame.transform.localScale = new Vector3(0.20f * flicker, 0.52f * flicker, 0.20f * flicker);
+                    {
+                        float wPulse = 0.92f + Mathf.Sin(Time.time * 74f + i * 1.9f) * 0.12f;
+                        flame.transform.localScale = new Vector3(wPulse, wPulse, flicker);
+                    }
                 }
             }
 
-            // Brief orange exhaust backfire pops on high-RPM shifts & throttle lift-off!
+            // Brief fiery orange exhaust backfire cones on high-RPM shifts & throttle lift-off!
             if (_visuals.BackfireFlashes != null)
             {
                 bool showPop = _backfireTimer > 0f && !IsBoosting;
@@ -1059,19 +1127,21 @@ namespace RacingGame
                 {
                     var pop = _visuals.BackfireFlashes[i];
                     if (pop == null) continue;
-                    pop.SetActive(showPop);
+                    if (pop.activeSelf != showPop) pop.SetActive(showPop);
                     if (showPop)
                     {
-                        float s = 0.7f + (_backfireTimer * 6f);
-                        pop.transform.localScale = new Vector3(0.16f * s, 0.34f * s, 0.16f * s);
+                        float s = 0.72f + (_backfireTimer * 4.2f);
+                        pop.transform.localScale = new Vector3(s * 0.9f, s * 0.9f, s * 1.15f);
                     }
                 }
             }
 
-            // Tire skid trails & drift/wheelspin/hard-braking smoke
+            // Tire skid trails & surface-adaptive smoke (asphalt rubber smoke vs earthy gravel/grass dust!)
             bool hardBrakeLock = IsBraking && _smoothedBrake > 0.75f && CurrentSpeed > 18f;
             bool wheelspinSmoke = _rearWheelspinExtraMs > 3.2f;
-            bool emitSkids = IsGrounded && (IsDrifting || hardBrakeLock || wheelspinSmoke);
+            bool offTrackDust = IsGrounded && IsOffTrackSurface && Mathf.Abs(CurrentSpeed) > 10f;
+            bool emitSkids = IsGrounded && !IsOffTrackSurface && (IsDrifting || hardBrakeLock || wheelspinSmoke);
+            bool emitParticles = emitSkids || offTrackDust;
 
             if (_visuals.SkidTrails != null)
             {
@@ -1084,12 +1154,21 @@ namespace RacingGame
 
             if (_visuals.DriftSmokeParticles != null)
             {
+                Color particleTint = offTrackDust
+                    ? new Color(0.54f, 0.45f, 0.32f, 0.48f) // Earthy gravel/dirt dust off-track!
+                    : new Color(0.92f, 0.93f, 0.96f, 0.44f); // Crisp grey-white tire rubber smoke on asphalt!
+                float rate = emitParticles
+                    ? (offTrackDust ? Mathf.Lerp(16f, 42f, NormalizedSpeed) : (IsDrifting ? 38f : 24f))
+                    : 0f;
+
                 for (int i = 0; i < _visuals.DriftSmokeParticles.Length; i++)
                 {
                     var ps = _visuals.DriftSmokeParticles[i];
                     if (ps == null) continue;
+                    var main = ps.main;
+                    main.startColor = particleTint;
                     var em = ps.emission;
-                    em.rateOverTime = emitSkids ? (IsDrifting ? 38f : 24f) : 0f;
+                    em.rateOverTime = rate;
                 }
             }
         }
@@ -1113,6 +1192,15 @@ namespace RacingGame
                 return;
 
             float impact = collision.relativeVelocity.magnitude;
+            if (impact > 4.5f && _visuals.CollisionSparks != null && collision.contactCount > 0)
+            {
+                var contact = collision.GetContact(0);
+                _visuals.CollisionSparks.transform.position = contact.point + contact.normal * 0.08f;
+                _visuals.CollisionSparks.transform.rotation = Quaternion.LookRotation(
+                    Vector3.Slerp(contact.normal, Vector3.up, 0.25f));
+                int sparkCount = Mathf.Clamp(Mathf.RoundToInt(impact * 1.4f), 10, 32);
+                _visuals.CollisionSparks.Emit(sparkCount);
+            }
             if (impact > 6f)
             {
                 OnCollisionImpact?.Invoke(Mathf.Clamp01((impact - 6f) / 35f));

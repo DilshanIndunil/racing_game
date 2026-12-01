@@ -1,10 +1,12 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace RacingGame
 {
     /// <summary>
     /// Autonomous spline-pursuit AI racer with curvature-based corner braking,
-    /// dynamic racing line offsets, strategic nitro use, subtle rubber-banding, and stuck recovery.
+    /// dynamic racing line offsets, pack overtaking / collision avoidance, strategic nitro use,
+    /// smooth rubber-banding integration, and stuck recovery.
     /// </summary>
     [RequireComponent(typeof(ArcadeCarController))]
     public class AICarDriver : MonoBehaviour
@@ -16,21 +18,31 @@ namespace RacingGame
         private TrackSpline _spline;
         private ArcadeCarController _playerCar;
         private ArcadeCarController _player2Car;
+        private IReadOnlyList<ArcadeCarController> _allCars;
 
         private int _splineHint = -1;
         private float _stuckTimer;
         private float _reverseRecoveryTimer;
         private float _laneNoisePhase;
+        private float _avoidLaneOffset;
 
-        public void Initialize(TrackSpline spline, ArcadeCarController playerCar, float skillMultiplier, float laneOffset, ArcadeCarController player2Car = null)
+        public void Initialize(
+            TrackSpline spline,
+            ArcadeCarController playerCar,
+            float skillMultiplier,
+            float laneOffset,
+            ArcadeCarController player2Car = null,
+            IReadOnlyList<ArcadeCarController> allCars = null)
         {
             _car = GetComponent<ArcadeCarController>();
             _spline = spline;
             _playerCar = playerCar;
             _player2Car = player2Car;
+            _allCars = allCars;
             SkillMultiplier = skillMultiplier;
             PreferredLaneOffset = laneOffset;
             _laneNoisePhase = Random.Range(0f, 100f);
+            _avoidLaneOffset = 0f;
         }
 
         private void Update()
@@ -76,9 +88,12 @@ namespace RacingGame
             float lookAhead = Mathf.Lerp(14f, 34f, _car.NormalizedSpeed);
             TrackSample targetSample = _spline.GetSampleAtDistance(currentDist + lookAhead);
 
-            // Dynamic gentle racing line drift
-            float dynamicLane = PreferredLaneOffset + Mathf.Sin(Time.time * 0.45f + _laneNoisePhase) * 1.4f;
-            float maxLane = _spline.RoadWidth * 0.36f;
+            // Dynamic gentle racing line drift + clean multi-car pack overtaking & side-by-side separation!
+            float targetAvoid = ComputePackAvoidanceOffset();
+            _avoidLaneOffset = Mathf.Lerp(_avoidLaneOffset, targetAvoid, dt * 3.8f);
+
+            float dynamicLane = PreferredLaneOffset + Mathf.Sin(Time.time * 0.45f + _laneNoisePhase) * 1.2f + _avoidLaneOffset;
+            float maxLane = _spline.RoadWidth * 0.40f;
             dynamicLane = Mathf.Clamp(dynamicLane, -maxLane, maxLane);
 
             Vector3 targetPos = targetSample.Position + targetSample.Right * dynamicLane;
@@ -96,44 +111,95 @@ namespace RacingGame
             float aheadCurvature = _spline.GetMaxCurvatureAhead(currentDist, 12f, 76f);
             float cornerSeverity = Mathf.Clamp01((aheadCurvature - 0.0050f) / 0.016f);
 
-            // Subtle rubber-banding relative to the leading human player (supports 1P & 2P multiplayer!)
-            float rubberBand = 1f;
-            ArcadeCarController leadHuman = _playerCar;
-            if (_player2Car != null && !_player2Car.HasFinished)
-            {
-                if (leadHuman == null || leadHuman.HasFinished || _player2Car.TotalProgress > leadHuman.TotalProgress)
-                    leadHuman = _player2Car;
-            }
-            if (leadHuman != null && !_car.HasFinished && !leadHuman.HasFinished)
-            {
-                float gap = leadHuman.TotalProgress - _car.TotalProgress; // > 0 means human leader is ahead
-                if (gap > 25f) rubberBand = Mathf.Lerp(1f, 1.10f, Mathf.Clamp01((gap - 25f) / 140f));
-                else if (gap < -35f) rubberBand = Mathf.Lerp(1f, 0.90f, Mathf.Clamp01((-gap - 35f) / 140f));
-            }
+            // Smooth rubber-banding multiplier computed from track progress by RubberBandingManager (1.0 = normal pace)
+            float rubberBand = Mathf.Clamp(_car.RubberBandSpeedMultiplier, 0.75f, 1.15f);
 
             float gripCornerBonus = _car.Spec != null ? Mathf.Lerp(0.88f, 1.15f, Mathf.InverseLerp(1.15f, 1.7f, _car.Spec.TireGripMu)) : 1f;
             float cornerTargetSpeed = 26f * gripCornerBonus;
-            float desiredSpeed = Mathf.Lerp(_car.MaxSpeed * SkillMultiplier * rubberBand, cornerTargetSpeed, cornerSeverity);
+            float straightTargetSpeed = _car.MaxSpeed * SkillMultiplier * rubberBand;
+            float desiredSpeed = Mathf.Lerp(straightTargetSpeed, cornerTargetSpeed, cornerSeverity);
+
             float throttle;
-            if (_car.CurrentSpeed > desiredSpeed + 6f)
-                throttle = -0.85f;
-            else if (_car.CurrentSpeed > desiredSpeed + 1.5f)
-                throttle = -0.25f;
-            else if (_car.CurrentSpeed > desiredSpeed)
-                throttle = 0.2f;
+            if (cornerSeverity > 0.14f)
+            {
+                // Approaching a genuine corner: brake cleanly to hit corner entry speed
+                if (_car.CurrentSpeed > desiredSpeed + 6f)
+                    throttle = -0.85f;
+                else if (_car.CurrentSpeed > desiredSpeed + 1.5f)
+                    throttle = -0.25f;
+                else if (_car.CurrentSpeed > desiredSpeed)
+                    throttle = 0.20f;
+                else
+                    throttle = 1f;
+            }
             else
-                throttle = 1f;
+            {
+                // On straights / gentle sweeps: NEVER abruptly brake for rubber-banding — smoothly feather throttle & coast!
+                if (_car.CurrentSpeed > desiredSpeed)
+                    throttle = Mathf.InverseLerp(desiredSpeed + 4.5f, desiredSpeed - 0.5f, _car.CurrentSpeed) * 0.55f;
+                else
+                    throttle = 1f;
+            }
 
             // Drift through sharp corners at high speed
             bool shouldDrift = cornerSeverity > 0.65f && _car.CurrentSpeed > 32f && Mathf.Abs(steerInput) > 0.55f;
 
-            // Fire nitro on straight sections when gauge is healthy
-            bool shouldBoost = cornerSeverity < 0.18f && _car.Nitro > 45f && Mathf.Abs(steerInput) < 0.25f && throttle > 0.8f;
+            // Fire nitro on straights only when not currently being eased back ahead of a trailing player
+            bool isLeadThrottled = rubberBand < 0.965f;
+            bool shouldBoost = !isLeadThrottled && cornerSeverity < 0.18f && _car.Nitro > 45f && Mathf.Abs(steerInput) < 0.25f && throttle > 0.8f;
 
             _car.SteerInput = steerInput;
             _car.ThrottleInput = throttle;
             _car.DriftInput = shouldDrift;
             _car.BoostInput = shouldBoost;
+        }
+
+        /// <summary>
+        /// Smoothly nudges this AI racer's target lane around slower cars ahead or side-by-side rivals
+        /// so a 10-car pack races cleanly wheel-to-wheel without piling up into bumpers.
+        /// </summary>
+        private float ComputePackAvoidanceOffset()
+        {
+            if (_allCars == null || _allCars.Count <= 1) return 0f;
+
+            Vector3 myPos = transform.position;
+            Vector3 myFwd = transform.forward;
+            myFwd.y = 0f;
+            if (myFwd.sqrMagnitude < 0.001f) myFwd = Vector3.forward;
+            myFwd.Normalize();
+            Vector3 myRight = Vector3.Cross(Vector3.up, myFwd).normalized;
+
+            float steerShift = 0f;
+            for (int i = 0; i < _allCars.Count; i++)
+            {
+                var other = _allCars[i];
+                if (other == null || other == _car) continue;
+
+                Vector3 delta = other.transform.position - myPos;
+                delta.y = 0f;
+                float sqr = delta.sqrMagnitude;
+                if (sqr > 256f || sqr < 0.01f) continue; // Only check cars within 16m
+
+                float fwdDist = Vector3.Dot(delta, myFwd);
+                float latDist = Vector3.Dot(delta, myRight);
+
+                if (fwdDist > 1.5f && fwdDist < 15.0f && Mathf.Abs(latDist) < 2.5f)
+                {
+                    // Car directly ahead: shift smoothly to the clearer side to overtake!
+                    float proximity = 1f - (fwdDist / 15.0f);
+                    float passDir = (Mathf.Abs(latDist) > 0.35f) ? -Mathf.Sign(latDist) : (PreferredLaneOffset >= 0f ? -1f : 1f);
+                    steerShift += passDir * proximity * 3.4f;
+                }
+                else if (Mathf.Abs(fwdDist) <= 4.8f && Mathf.Abs(latDist) < 2.8f)
+                {
+                    // Wheel-to-wheel side-by-side: give clean racing room
+                    float sideProx = 1f - (Mathf.Abs(latDist) / 2.8f);
+                    float pushDir = (latDist >= 0f) ? -1f : 1f;
+                    steerShift += pushDir * sideProx * 2.0f;
+                }
+            }
+
+            return Mathf.Clamp(steerShift, -4.5f, 4.5f);
         }
     }
 }

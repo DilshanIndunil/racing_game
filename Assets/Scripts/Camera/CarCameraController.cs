@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Rendering.Universal;
 
 namespace RacingGame
 {
@@ -32,7 +33,22 @@ namespace RacingGame
 
         private CameraMode _lastThirdPersonMode = CameraMode.ChaseClose;
         private float _cockpitSteerLookYaw;
+        private Vector3 _cockpitGOffset;
+        private float _cockpitGRollDeg;
+        private float _cockpitGPitchDeg;
         private Transform _countdownStarterFocus;
+
+        // Shared URP post-process references driven smoothly by primary player camera
+        private static ChromaticAberration _sharedChromAb;
+        private static Vignette _sharedVignette;
+        private static MotionBlur _sharedMotionBlur;
+
+        public static void BindPostProcessEffects(ChromaticAberration chrom, Vignette vig, MotionBlur mb)
+        {
+            _sharedChromAb = chrom;
+            _sharedVignette = vig;
+            _sharedMotionBlur = mb;
+        }
         private Camera _cam;
         private Vector3 _smoothedForward = Vector3.forward;
         private float _smoothedSlopeY;
@@ -205,6 +221,33 @@ namespace RacingGame
             ReleaseFreeLookCursor();
         }
 
+        private void UpdateDynamicPostProcess(float dt)
+        {
+            // Only the primary Player 1 camera drives the shared global post-processing volume
+            if (!AllowMouseFreeLook || Target == null) return;
+
+            if (_sharedChromAb != null)
+            {
+                float speedFactor = Mathf.Clamp01((Target.SpeedKmh - 210f) / 110f);
+                float targetChrom = (Target.IsBoosting ? 0.16f : 0f) + speedFactor * 0.04f + Target.SlipstreamIntensity * 0.05f;
+                _sharedChromAb.intensity.value = Mathf.Lerp(_sharedChromAb.intensity.value, targetChrom, dt * 7f);
+            }
+
+            if (_sharedVignette != null)
+            {
+                float targetVig = 0.15f + Target.NormalizedSpeed * 0.05f + (Target.IsBoosting ? 0.05f : 0f);
+                _sharedVignette.intensity.value = Mathf.Lerp(_sharedVignette.intensity.value, targetVig, dt * 6f);
+            }
+
+            if (_sharedMotionBlur != null)
+            {
+                float mbTarget = GraphicsQualitySettings.CurrentPreset == GraphicsPreset.Low
+                    ? 0f
+                    : (GraphicsQualitySettings.CurrentPreset == GraphicsPreset.Medium ? 0.16f : 0.24f);
+                _sharedMotionBlur.intensity.value = mbTarget;
+            }
+        }
+
         private void ReleaseFreeLookCursor()
         {
             if (_cursorLockedByFreeLook)
@@ -353,29 +396,56 @@ namespace RacingGame
                     baseEyeRot = body.rotation * Quaternion.Euler(5f, 0f, 0f);
                 }
 
-                // Subtle apex look-into-corner head turn + Alt+Mouse cockpit look-around
+                // Subtle apex look-into-corner head turn + realistic G-force driver head sway, braking dive & curb rumble!
                 float targetApexYaw = Target.ControlsEnabled ? (Target.SteerInput * 4.8f) : 0f;
                 _cockpitSteerLookYaw = Mathf.Lerp(_cockpitSteerLookYaw, targetApexYaw, dt * 7f);
+
+                float latG = Mathf.Clamp(Target.LateralAccelG, -2.2f, 2.2f);
+                float lonG = Mathf.Clamp(Target.LongitudinalAccelG, -2.2f, 2.2f);
+                Vector3 desiredGOffset = new Vector3(
+                    Mathf.Clamp(-latG * 0.014f, -0.032f, 0.032f),
+                    Mathf.Clamp(-Mathf.Abs(latG) * 0.004f, -0.010f, 0.010f),
+                    Mathf.Clamp(-lonG * 0.018f, -0.042f, 0.036f));
+                _cockpitGOffset = Vector3.Lerp(_cockpitGOffset, desiredGOffset, dt * 8.5f);
+                _cockpitGRollDeg = Mathf.Lerp(_cockpitGRollDeg, Mathf.Clamp(-latG * 1.15f, -2.4f, 2.4f), dt * 8f);
+                _cockpitGPitchDeg = Mathf.Lerp(_cockpitGPitchDeg, Mathf.Clamp(-lonG * 1.05f, -2.0f, 2.2f), dt * 8.5f);
 
                 float cockpitFreeYaw = Mathf.Clamp(_freeLookYaw, -72f, 72f) * _freeLookBlend;
                 float cockpitFreePitch = Mathf.Clamp(_freeLookPitch, -14f, 24f) * _freeLookBlend;
 
-                transform.position = eyePos;
+                // Subtle high-speed / curb / off-track chassis micro-vibration inside the cabin
+                float rumble = Target.SurfaceRumbleAmount;
+                float speedBuzz = Target.IsGrounded ? Mathf.Clamp01((Target.SpeedKmh - 140f) / 180f) * 0.0022f : 0f;
+                float vibAmp = speedBuzz + rumble * 0.0095f;
+                Vector3 microVib = Vector3.zero;
+                if (vibAmp > 0.0002f && Target.CurrentSpeed > 4f)
+                {
+                    float t = Time.time * 42f;
+                    microVib = new Vector3(Mathf.Sin(t * 1.3f) * vibAmp * 0.6f, Mathf.Cos(t * 1.9f) * vibAmp, 0f);
+                }
+
+                Transform bodyRef = Target.VisualBodyTransform != null ? Target.VisualBodyTransform : Target.transform;
+                transform.position = eyePos + bodyRef.TransformVector(_cockpitGOffset + microVib);
                 if (_shakeAmount > 0.001f)
                 {
                     transform.position += Random.insideUnitSphere * (_shakeAmount * 0.25f);
                     _shakeAmount = Mathf.MoveTowards(_shakeAmount, 0f, dt * 2.4f);
                 }
 
-                transform.rotation = baseEyeRot * Quaternion.Euler(cockpitFreePitch, _cockpitSteerLookYaw + cockpitFreeYaw, 0f);
+                transform.rotation = baseEyeRot * Quaternion.Euler(
+                    cockpitFreePitch + _cockpitGPitchDeg,
+                    _cockpitSteerLookYaw + cockpitFreeYaw,
+                    _cockpitGRollDeg);
 
-                float cockpitFov = 65f + Target.NormalizedSpeed * 8f + (Target.IsBoosting ? 6.5f : 0f);
+                float cockpitFov = 65f + Target.NormalizedSpeed * 8f + (Target.IsBoosting ? 6.5f : 0f) + Target.SlipstreamIntensity * 2.2f;
                 _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, cockpitFov, dt * 7f);
+                UpdateDynamicPostProcess(dt);
                 return;
             }
 
             if (Target.IsCockpitViewActive) Target.SetCockpitViewActive(false);
             if (_cam.nearClipPlane < 0.20f) _cam.nearClipPlane = 0.25f;
+            UpdateDynamicPostProcess(dt);
 
             // Compute desired forward reference + smoothed slope pitch for steep climbs & downhill drops
             Vector3 rawCarFwd = Target.transform.forward;

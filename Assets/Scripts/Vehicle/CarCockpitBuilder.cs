@@ -602,6 +602,11 @@ namespace RacingGame
                 mirrorsRoot.transform, "SideMirror_Right", rightMirrorPos, eyePos,
                 glassW: 0.225f, glassH: 0.132f, isLeft: false, housingMat, trimMat);
 
+            // Top-Center Frameless Interior Rear-View Mirror at upper windshield (realistic 3-mirror BMW cockpit!)
+            Vector3 centerMirrorPos = eyePos + new Vector3(0.18f, 0.205f, 0.58f);
+            Renderer centerGlass = BuildCenterRearMirror(
+                mirrorsRoot.transform, centerMirrorPos, eyePos, housingMat, trimMat);
+
             // Rear-facing side mirror cameras mounted cleanly outside left & right doors (zero self-body obstruction!)
             float camX = Mathf.Max(0.95f, carBounds.extents.x + 0.14f);
             float camY = Mathf.Clamp(eyePos.y - 0.06f, 0.78f, 1.15f);
@@ -619,9 +624,67 @@ namespace RacingGame
             rightCamGo.transform.localRotation = Quaternion.Euler(2.5f, 169f, 0f); // Backward + slightly outward right
             var rightCam = rightCamGo.AddComponent<Camera>();
 
+            // Center rear-view camera mounted cleanly just behind the roof edge looking straight back!
+            var centerCamGo = new GameObject("CenterMirrorCamera");
+            centerCamGo.transform.SetParent(bodyRoot, false);
+            centerCamGo.transform.localPosition = new Vector3(0f, carBounds.max.y + 0.06f, carBounds.min.z + 0.72f);
+            centerCamGo.transform.localRotation = Quaternion.Euler(3.2f, 180f, 0f);
+            var centerCam = centerCamGo.AddComponent<Camera>();
+
             var ctrl = bodyRoot.gameObject.AddComponent<SideMirrorController>();
-            ctrl.Initialize(leftCam, rightCam, leftGlass, rightGlass, mirrorsRoot);
+            ctrl.Initialize(leftCam, rightCam, leftGlass, rightGlass, mirrorsRoot, centerCam, centerGlass);
             refs.SideMirrors = ctrl;
+
+            // Subtle warm Nighttime Cabin Ambient Backlight so steering wheel & gauges glow cleanly at Night!
+            var dashGlowGo = new GameObject("CockpitNightGlow");
+            dashGlowGo.transform.SetParent(bodyRoot, false);
+            dashGlowGo.transform.localPosition = eyePos + new Vector3(0.02f, -0.04f, 0.26f);
+            var dashGlow = dashGlowGo.AddComponent<Light>();
+            dashGlow.type = LightType.Point;
+            dashGlow.range = 1.35f;
+            dashGlow.intensity = 0f;
+            dashGlow.shadows = LightShadows.None;
+            dashGlow.enabled = false;
+            dashGlow.color = (catalogId == 3)
+                ? new Color(1.0f, 0.56f, 0.18f) // Warm classic BMW E34 amber cabin glow
+                : (catalogId == 2
+                    ? new Color(0.55f, 0.78f, 1.0f) // Cool tuner violet-blue glow
+                    : new Color(0.88f, 0.93f, 1.0f)); // Crisp M-Sport cockpit glow
+            refs.CockpitNightGlowLight = dashGlow;
+        }
+
+        private static Renderer BuildCenterRearMirror(
+            Transform parent,
+            Vector3 mirrorPos,
+            Vector3 eyePos,
+            Material housingMat,
+            Material trimMat)
+        {
+            var root = new GameObject("CenterRearViewMirror").transform;
+            root.SetParent(parent, false);
+            root.localPosition = mirrorPos;
+            root.localRotation = Quaternion.LookRotation((mirrorPos - eyePos).normalized, Vector3.up);
+
+            float glassW = 0.215f;
+            float glassH = 0.064f;
+
+            CreatePart(PrimitiveType.Cube, "CenterMirrorHousing", root,
+                new Vector3(0f, 0f, 0.012f), Vector3.zero, new Vector3(glassW + 0.014f, glassH + 0.012f, 0.018f), housingMat);
+            CreatePart(PrimitiveType.Cube, "CenterMirrorBezel", root,
+                new Vector3(0f, 0f, 0.003f), Vector3.zero, new Vector3(glassW + 0.006f, glassH + 0.006f, 0.004f), trimMat);
+            // Windshield roof mount stem
+            CreatePart(PrimitiveType.Cylinder, "CenterMirrorStem", root,
+                new Vector3(0f, glassH * 0.5f + 0.028f, 0.022f), new Vector3(-28f, 0f, 0f), new Vector3(0.014f, 0.032f, 0.014f), housingMat);
+
+            var glassGo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            glassGo.name = "CenterMirrorGlass";
+            glassGo.transform.SetParent(root, false);
+            glassGo.transform.localPosition = new Vector3(0f, 0f, -0.001f);
+            glassGo.transform.localRotation = Quaternion.identity;
+            glassGo.transform.localScale = new Vector3(glassW, glassH, 1f);
+            var col = glassGo.GetComponent<Collider>();
+            if (col != null) Object.DestroyImmediate(col);
+            return glassGo.GetComponent<Renderer>();
         }
 
         private static Renderer BuildSingleWingMirror(

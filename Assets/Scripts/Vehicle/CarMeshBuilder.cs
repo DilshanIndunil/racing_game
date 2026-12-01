@@ -16,6 +16,9 @@ namespace RacingGame
         public GameObject[] BackfireFlashes;
         public TrailRenderer[] SkidTrails;
         public ParticleSystem[] DriftSmokeParticles;
+        public ParticleSystem CollisionSparks;
+        public GameObject[] HeadlightBeamCones;
+        public Light CockpitNightGlowLight;
         public Light BrakeGlowLight;
         public Light NitroGlowLight;
         public Light[] HeadlightLights;
@@ -262,6 +265,46 @@ namespace RacingGame
 
             var renderer = ps.GetComponent<ParticleSystemRenderer>();
             renderer.sharedMaterial = smokeMat;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+        }
+
+        internal static void ConfigureSparkParticleSystem(ParticleSystem ps, Material sparkMat)
+        {
+            var main = ps.main;
+            main.loop = false;
+            main.playOnAwake = false;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.18f, 0.48f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(6f, 18f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.045f, 0.10f);
+            main.startColor = new ParticleSystem.MinMaxGradient(
+                new Color(1.0f, 0.92f, 0.55f, 1f),
+                new Color(1.0f, 0.46f, 0.08f, 1f));
+            main.gravityModifier = 1.65f;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = 80;
+
+            var emission = ps.emission;
+            emission.rateOverTime = 0f;
+
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Hemisphere;
+            shape.radius = 0.16f;
+
+            var colorOverLifetime = ps.colorOverLifetime;
+            colorOverLifetime.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[] { new GradientColorKey(new Color(1f, 0.96f, 0.72f), 0f), new GradientColorKey(new Color(1f, 0.35f, 0.04f), 0.7f), new GradientColorKey(new Color(0.5f, 0.1f, 0.02f), 1f) },
+                new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.85f, 0.65f), new GradientAlphaKey(0f, 1f) }
+            );
+            colorOverLifetime.color = grad;
+
+            var renderer = ps.GetComponent<ParticleSystemRenderer>();
+            renderer.renderMode = ParticleSystemRenderMode.Stretch;
+            renderer.velocityScale = 0.065f;
+            renderer.lengthScale = 2.2f;
+            renderer.sharedMaterial = sparkMat;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = false;
         }

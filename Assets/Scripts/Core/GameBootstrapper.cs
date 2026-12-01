@@ -208,6 +208,17 @@ namespace RacingGame
             vig.intensity.Override(0.16f);
             vig.smoothness.Override(0.35f);
 
+            // Realistic subtle Motion Blur — gives high-speed peripheral road & wheel blur at 200+ km/h!
+            var motionBlur = profile.Add<MotionBlur>(true);
+            motionBlur.quality.Override(MotionBlurQuality.Medium);
+            motionBlur.intensity.Override(0.24f);
+            motionBlur.clamp.Override(0.045f);
+
+            // Dynamic lens Chromatic Aberration (0.0 cruising -> subtle edge punch during Nitro Boost / top speed!)
+            var chrom = profile.Add<ChromaticAberration>(true);
+            chrom.intensity.Override(0f);
+            CarCameraController.BindPostProcessEffects(chrom, vig, motionBlur);
+
             vol.sharedProfile = profile;
         }
 

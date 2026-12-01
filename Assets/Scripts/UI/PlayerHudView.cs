@@ -281,15 +281,15 @@ namespace RacingGame
             placeLabel.fontStyle = FontStyle.Italic;
             AddSoftShadow(placeLabel.gameObject, Color.black);
 
-            _placeTotalText = CreateText("PlaceTotal", root.transform, "/4", 44, _boldFont,
+            _placeTotalText = CreateText("PlaceTotal", root.transform, "/10", 42, _boldFont,
                 new Color(0.58f, 0.74f, 0.92f, 0.88f), TextAnchor.LowerRight,
-                new Vector2(-4f, -34f), new Vector2(90f, 64f), new Vector2(1f, 1f));
+                new Vector2(-4f, -34f), new Vector2(108f, 64f), new Vector2(1f, 1f));
             _placeTotalText.fontStyle = FontStyle.BoldAndItalic;
             AddSoftShadow(_placeTotalText.gameObject, new Color(0.05f, 0.15f, 0.35f, 0.85f));
 
-            _placeCurrentText = CreateText("PlaceCur", root.transform, "1", 72, _boldFont,
+            _placeCurrentText = CreateText("PlaceCur", root.transform, "10", 70, _boldFont,
                 Color.white, TextAnchor.LowerRight,
-                new Vector2(-62f, -24f), new Vector2(110f, 80f), new Vector2(1f, 1f));
+                new Vector2(-88f, -24f), new Vector2(130f, 80f), new Vector2(1f, 1f));
             _placeCurrentText.fontStyle = FontStyle.BoldAndItalic;
             AddSoftShadow(_placeCurrentText.gameObject, new Color(0.18f, 0.45f, 0.95f, 0.75f));
 
