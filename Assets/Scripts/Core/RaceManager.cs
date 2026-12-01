@@ -743,7 +743,9 @@ namespace RacingGame
                     {
                         Camera cam1 = _camera != null ? _camera.GetComponent<Camera>() : Camera.main;
                         Camera cam2 = (hasP2 && _camera2 != null) ? _camera2.GetComponent<Camera>() : null;
-                        TrackGen.VisibilityCuller.UpdateVisibility(cam1, cam2);
+                        bool fpv1 = _camera != null && _camera.IsFirstPerson && PlayerCar.IsCockpitViewActive;
+                        bool fpv2 = hasP2 && _camera2 != null && _camera2.IsFirstPerson && Player2Car.IsCockpitViewActive;
+                        TrackGen.VisibilityCuller.UpdateVisibility(cam1, cam2, fpv1, fpv2);
                     }
                 }
             }

@@ -121,6 +121,9 @@ namespace RacingGame
         private Text _applyCarBtnText;
         private Image _applyCarBtnBg;
         private Text _settingsDisplayToggleText;
+        private Text _graphicsQualityText;
+        private Image _graphicsQualityBg;
+        private Text _fpsLimitText;
 
         // Customizable Controls Tab
         private int _editingPlayerProfile = 1; // 1 = Single/P1, 2 = Multiplayer P2
@@ -1229,12 +1232,59 @@ namespace RacingGame
                 new Vector2(1f, 0f), new Vector2(-58f, 22f), new Vector2(90f, 30f),
                 new Color(0.16f, 0.36f, 0.54f), 13, () => ApplySteeringSensitivity(PlayerTuningSettings.DefaultSteering));
 
+            // --- GRAPHICS QUALITY & FPS CAP ROW ---
+            var gfxBtn = CreateButton("SettingsGraphicsQualityBtn", bodyParent, GraphicsQualitySettings.GetPresetLabel(),
+                new Vector2(0.5f, 1f), new Vector2(-172f, -698f), new Vector2(332f, 36f),
+                new Color(0.14f, 0.34f, 0.52f), 14, () =>
+                {
+                    GraphicsQualitySettings.CycleGraphicsPreset();
+                    RefreshGraphicsButtonsUI();
+                });
+            _graphicsQualityBg = gfxBtn.GetComponent<Image>();
+            _graphicsQualityText = gfxBtn.GetComponentInChildren<Text>();
+
+            var fpsBtn = CreateButton("SettingsFpsLimitBtn", bodyParent, GraphicsQualitySettings.GetFrameRateLabel(),
+                new Vector2(0.5f, 1f), new Vector2(172f, -698f), new Vector2(332f, 36f),
+                new Color(0.16f, 0.28f, 0.44f), 14, () =>
+                {
+                    GraphicsQualitySettings.CycleFrameRateMode();
+                    RefreshGraphicsButtonsUI();
+                });
+            _fpsLimitText = fpsBtn.GetComponentInChildren<Text>();
+
             // Multiplayer-ONLY 2P Screen Layout Toggle inside Settings
             var dispToggleBtn = CreateButton("SettingsDisplayModeBtn", bodyParent, "2P SCREEN: DUAL MONITOR",
-                new Vector2(0.5f, 1f), new Vector2(0f, -702f), new Vector2(676f, 36f),
+                new Vector2(0.5f, 1f), new Vector2(0f, -744f), new Vector2(676f, 36f),
                 new Color(0.14f, 0.28f, 0.44f), 15, () => _race.SetDualMonitorPreference(!_race.PreferDualMonitor));
             _settingsDisplayModeBtnObj = dispToggleBtn.gameObject;
             _settingsDisplayToggleText = dispToggleBtn.GetComponentInChildren<Text>();
+
+            RefreshGraphicsButtonsUI();
+        }
+
+        private void RefreshGraphicsButtonsUI()
+        {
+            if (_graphicsQualityText != null)
+                _graphicsQualityText.text = GraphicsQualitySettings.GetPresetLabel();
+
+            if (_graphicsQualityBg != null)
+            {
+                switch (GraphicsQualitySettings.CurrentPreset)
+                {
+                    case GraphicsPreset.Low:
+                        _graphicsQualityBg.color = new Color(0.14f, 0.48f, 0.34f);
+                        break;
+                    case GraphicsPreset.Medium:
+                        _graphicsQualityBg.color = new Color(0.14f, 0.38f, 0.58f);
+                        break;
+                    default:
+                        _graphicsQualityBg.color = new Color(0.24f, 0.30f, 0.58f);
+                        break;
+                }
+            }
+
+            if (_fpsLimitText != null)
+                _fpsLimitText.text = GraphicsQualitySettings.GetFrameRateLabel();
         }
 
         private void BuildControlsTabContent(Transform parent)
@@ -1339,7 +1389,7 @@ namespace RacingGame
                 _settingsTitleText.text = mp ? "MULTIPLAYER SETTINGS  (2 PLAYERS)" : "SINGLE PLAYER SETTINGS";
 
             if (_settingsCardRt != null)
-                _settingsCardRt.sizeDelta = mp ? new Vector2(780f, 910f) : new Vector2(780f, 820f);
+                _settingsCardRt.sizeDelta = mp ? new Vector2(780f, 940f) : new Vector2(780f, 820f);
 
             // Garage Tab: hide P1/P2 switcher & 2P Display Mode in Single Player and tighten layout upward
             if (_garageProfileRow != null) _garageProfileRow.SetActive(mp);
@@ -1374,6 +1424,7 @@ namespace RacingGame
 
             SelectGaragePlayerProfile(_editingGaragePlayer);
             RefreshKeybindButtonsUI();
+            RefreshGraphicsButtonsUI();
         }
 
         private void SetSettingsTab(bool showControls)

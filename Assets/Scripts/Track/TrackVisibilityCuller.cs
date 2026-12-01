@@ -26,6 +26,13 @@ namespace RacingGame
 
         // Safety bubble directly around each active camera so sharp turns, orbit, or near shadows never pop
         private const float NearSafetyRadiusSqr = 48f * 48f;
+        // Expanded rear-view bubble when First-Person side mirrors are active so road & scenery behind never pop in mirrors!
+        private const float MirrorSafetyRadiusSqr = 175f * 175f;
+
+        /// <summary>
+        /// Runtime scenery cull distance scale driven by GraphicsQualitySettings (Low=0.65, Medium=0.85, High=1.0).
+        /// </summary>
+        public static float DistanceScale = 1.0f;
 
         public int TotalTrackedGroups => _groups.Count;
         public int ActiveVisibleGroups { get; private set; }
@@ -120,7 +127,7 @@ namespace RacingGame
         /// Evaluates camera frustum + distance visibility for Camera 1 (and Camera 2 in Multiplayer)
         /// and deactivates all scenery groups outside the active view!
         /// </summary>
-        public void UpdateVisibility(Camera cam1, Camera cam2 = null)
+        public void UpdateVisibility(Camera cam1, Camera cam2 = null, bool cam1HasRearMirrors = false, bool cam2HasRearMirrors = false)
         {
             if (_groups.Count == 0) return;
 
@@ -141,19 +148,24 @@ namespace RacingGame
                 GeometryUtility.CalculateFrustumPlanes(cam2, _planes2);
             }
 
+            float safety1 = cam1HasRearMirrors ? MirrorSafetyRadiusSqr : NearSafetyRadiusSqr;
+            float safety2 = cam2HasRearMirrors ? MirrorSafetyRadiusSqr : NearSafetyRadiusSqr;
+            float distScaleSqr = DistanceScale * DistanceScale;
+
             int visibleCount = 0;
             for (int i = 0; i < _groups.Count; i++)
             {
                 var g = _groups[i];
                 if (g.Target == null) continue;
 
+                float effectiveMaxDistSqr = g.MaxDistanceSqr * distScaleSqr;
                 bool visible = false;
 
                 if (hasCam1)
                 {
                     float sqrDist1 = g.WorldBounds.SqrDistance(pos1);
-                    if (sqrDist1 <= NearSafetyRadiusSqr ||
-                        (sqrDist1 <= g.MaxDistanceSqr && GeometryUtility.TestPlanesAABB(_planes1, g.WorldBounds)))
+                    if (sqrDist1 <= safety1 ||
+                        (sqrDist1 <= effectiveMaxDistSqr && GeometryUtility.TestPlanesAABB(_planes1, g.WorldBounds)))
                     {
                         visible = true;
                     }
@@ -162,8 +174,8 @@ namespace RacingGame
                 if (!visible && hasCam2)
                 {
                     float sqrDist2 = g.WorldBounds.SqrDistance(pos2);
-                    if (sqrDist2 <= NearSafetyRadiusSqr ||
-                        (sqrDist2 <= g.MaxDistanceSqr && GeometryUtility.TestPlanesAABB(_planes2, g.WorldBounds)))
+                    if (sqrDist2 <= safety2 ||
+                        (sqrDist2 <= effectiveMaxDistSqr && GeometryUtility.TestPlanesAABB(_planes2, g.WorldBounds)))
                     {
                         visible = true;
                     }

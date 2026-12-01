@@ -34,6 +34,7 @@ namespace RacingGame
         public Material[] WindowGlassMaterials;
         public Color[] WindowGlassExteriorColors;
         public Renderer[] InteriorHideInFirstPerson;
+        public SideMirrorController SideMirrors;
     }
 
     /// <summary>

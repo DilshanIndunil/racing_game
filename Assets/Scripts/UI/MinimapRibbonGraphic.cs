@@ -45,12 +45,14 @@ namespace RacingGame
         private Vector2 _carFwd = Vector2.up;
         private Vector2 _carRight = Vector2.right;
 
-        // Dirty tracking to skip redundant texture uploads when stationary / paused
+        // Dirty tracking + 30 Hz redraw cap to skip redundant CPU rasterization & GPU Texture2D.Apply() uploads!
+        private const float MinRedrawInterval = 0.033f;
         private bool _dirty = true;
         private TrackSpline _lastSpline;
         private int _lastSampleCount;
         private Vector3 _lastDrawnPos;
         private float _lastDrawnYaw;
+        private float _nextRedrawTime;
 
         private static readonly Color32 TransparentPixel = new Color32(0, 0, 0, 0);
 
@@ -184,17 +186,22 @@ namespace RacingGame
             if (spline == null || spline.Samples == null || spline.Samples.Length < 4)
                 return;
 
-            // Skip redundant CPU/GPU rasterization when car is stationary (e.g. Countdown / Paused)
+            // Skip redundant CPU/GPU rasterization when stationary OR throttle moving updates to ~30 Hz!
             int sampleCount = spline.Samples.Length;
-            if (!_dirty &&
-                _lastSpline == spline &&
-                _lastSampleCount == sampleCount &&
-                (_playerPos - _lastDrawnPos).sqrMagnitude < 0.04f &&
-                Mathf.Abs(Mathf.DeltaAngle(playerYawDeg, _lastDrawnYaw)) < 0.12f)
+            bool sameTrack = !_dirty && _lastSpline == spline && _lastSampleCount == sampleCount;
+            if (sameTrack)
             {
-                return;
+                float movedSqr = (_playerPos - _lastDrawnPos).sqrMagnitude;
+                float turnedDeg = Mathf.Abs(Mathf.DeltaAngle(playerYawDeg, _lastDrawnYaw));
+                if (movedSqr < 0.04f && turnedDeg < 0.12f)
+                    return;
+
+                // Keep tiny corner GPS buttery smooth at ~30 Hz without uploading a 192x192 texture 120+ times/sec
+                if (Time.unscaledTime < _nextRedrawTime && movedSqr < 64f)
+                    return;
             }
 
+            _nextRedrawTime = Time.unscaledTime + MinRedrawInterval;
             _dirty = false;
             _lastSpline = spline;
             _lastSampleCount = sampleCount;

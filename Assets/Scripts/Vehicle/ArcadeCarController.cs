@@ -154,6 +154,11 @@ namespace RacingGame
                 _visuals.CockpitRigRoot.SetActive(active);
             }
 
+            if (_visuals.SideMirrors != null)
+            {
+                _visuals.SideMirrors.SetActive(active);
+            }
+
             if (_visuals.InteriorHideInFirstPerson != null)
             {
                 for (int i = 0; i < _visuals.InteriorHideInFirstPerson.Length; i++)
@@ -989,31 +994,47 @@ namespace RacingGame
                 }
             }
 
+            float nightFactor = TimeOfDayController.NightFactor;
+            float sunsetFactor = TimeOfDayController.SunsetFactor;
+            bool lowLightEnv = (nightFactor + sunsetFactor) >= 0.05f;
+
             if (_visuals.BrakeGlowLight != null)
             {
-                float targetBrakeIntensity = IsBraking ? 6.5f : 1.0f;
-                _visuals.BrakeGlowLight.intensity = Mathf.Lerp(_visuals.BrakeGlowLight.intensity, targetBrakeIntensity, dt * 16f);
+                float targetBrakeIntensity = IsBraking ? 6.5f : (lowLightEnv ? 1.0f : 0f);
+                float nextBrake = Mathf.Lerp(_visuals.BrakeGlowLight.intensity, targetBrakeIntensity, dt * 16f);
+                if (nextBrake < 0.04f && targetBrakeIntensity <= 0.01f) nextBrake = 0f;
+                _visuals.BrakeGlowLight.intensity = nextBrake;
+                bool brakeOn = nextBrake > 0.02f;
+                if (_visuals.BrakeGlowLight.enabled != brakeOn) _visuals.BrakeGlowLight.enabled = brakeOn;
             }
 
             if (_visuals.NitroGlowLight != null)
             {
                 float targetNitroIntensity = IsBoosting ? (8.5f + Mathf.Sin(Time.time * 48f) * 1.8f) : 0f;
-                _visuals.NitroGlowLight.intensity = Mathf.Lerp(_visuals.NitroGlowLight.intensity, targetNitroIntensity, dt * 14f);
+                float nextNitro = Mathf.Lerp(_visuals.NitroGlowLight.intensity, targetNitroIntensity, dt * 14f);
+                if (nextNitro < 0.05f && !IsBoosting) nextNitro = 0f;
+                _visuals.NitroGlowLight.intensity = nextNitro;
+                bool nitroOn = nextNitro > 0.02f;
+                if (_visuals.NitroGlowLight.enabled != nitroOn) _visuals.NitroGlowLight.enabled = nitroOn;
             }
 
-            // Automatic Headlights brighten smoothly during Sunset and cut deep beams down road at Night!
+            // Automatic Headlights: disable real-time SpotLights completely during bright Daylight (saves Forward+ GPU cost!)
+            // and brighten smoothly during Sunset and Night races.
             if (_visuals.HeadlightLights != null)
             {
-                float night = TimeOfDayController.NightFactor;
-                float sunset = TimeOfDayController.SunsetFactor;
-                float targetIntensity = 14f + sunset * 26f + night * 64f;
-                float targetRange = 28f + sunset * 16f + night * 42f;
+                bool headlightsActive = lowLightEnv;
+                float targetIntensity = headlightsActive ? (14f + sunsetFactor * 26f + nightFactor * 64f) : 0f;
+                float targetRange = headlightsActive ? (28f + sunsetFactor * 16f + nightFactor * 42f) : 0f;
                 for (int i = 0; i < _visuals.HeadlightLights.Length; i++)
                 {
                     var hl = _visuals.HeadlightLights[i];
                     if (hl == null) continue;
-                    hl.intensity = targetIntensity;
-                    hl.range = targetRange;
+                    if (hl.enabled != headlightsActive) hl.enabled = headlightsActive;
+                    if (headlightsActive)
+                    {
+                        hl.intensity = targetIntensity;
+                        hl.range = targetRange;
+                    }
                 }
             }
 

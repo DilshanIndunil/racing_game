@@ -26,15 +26,16 @@ namespace RacingGame
             CollectGlassMaterials(carRenderers, ref refs);
 
             // 2. Check if this imported FBX already has a separate high-detail steering wheel (e.g. BMW M4 GT3 EVO's ANC_SteeringWheel_*)
-            if (TryBindImportedSteeringWheel(bodyRoot, carRenderers, carBounds, catalogId, ref refs))
+            if (!TryBindImportedSteeringWheel(bodyRoot, carRenderers, carBounds, catalogId, ref refs))
             {
-                return;
+                // 3. Otherwise build a crisp, vehicle-specific bespoke 3D cockpit + rotating steering wheel mounted inside the car's real cabin
+                //    (visible ONLY in First-Person so the Third-Person exterior stays 100% untouched!)
+                CollectObstructingInteriorRenderers(carRenderers, ref refs);
+                BuildBespokeCockpitForCar(bodyRoot, carBounds, catalogId, ref refs);
             }
 
-            // 3. Otherwise build a crisp, vehicle-specific bespoke 3D cockpit + rotating steering wheel mounted inside the car's real cabin
-            //    (visible ONLY in First-Person so the Third-Person exterior stays 100% untouched!)
-            CollectObstructingInteriorRenderers(carRenderers, ref refs);
-            BuildBespokeCockpitForCar(bodyRoot, carBounds, catalogId, ref refs);
+            // 4. Attach live Left & Right Side Wing Mirrors ("side kannadi") showing the road & rival cars behind in First-Person!
+            BuildSideMirrors(bodyRoot, carBounds, catalogId, ref refs);
         }
 
         private static void CollectGlassMaterials(List<MeshRenderer> renderers, ref CarVisualRefs refs)
@@ -566,6 +567,107 @@ namespace RacingGame
                 Vector3.zero, new Vector3(90f, 0f, 0f), new Vector3(0.016f, 0.006f, 0.016f), faceMat);
 
             return needlePivot;
+        }
+
+        /// <summary>
+        /// Builds sleek Left & Right BMW M-style side wing mirrors positioned cleanly inside the First-Person driver's
+        /// field of view, powered by ultra-lightweight staggered rear-facing RenderTexture cameras (SideMirrorController).
+        /// </summary>
+        private static void BuildSideMirrors(Transform bodyRoot, Bounds carBounds, int catalogId, ref CarVisualRefs refs)
+        {
+            if (refs.CockpitCameraAnchor == null) return;
+
+            Vector3 eyePos = refs.CockpitCameraAnchor.localPosition;
+
+            // Dedicated root toggled on/off with First-Person View (works for ALL 4 BMWs including M4 GT3 EVO!)
+            var mirrorsRoot = new GameObject("CockpitSideMirrors");
+            mirrorsRoot.transform.SetParent(bodyRoot, false);
+            mirrorsRoot.transform.localPosition = Vector3.zero;
+            mirrorsRoot.transform.localRotation = Quaternion.identity;
+
+            Material housingMat = (catalogId == 3)
+                ? MaterialLibrary.CreateLit(new Color(0.14f, 0.14f, 0.16f), 0.25f, 0.55f)
+                : MaterialLibrary.CreateLit(new Color(0.08f, 0.09f, 0.11f), 0.35f, 0.72f);
+            Material trimMat = MaterialLibrary.CreateLit(new Color(0.24f, 0.27f, 0.32f), 0.70f, 0.75f);
+
+            // Left Wing Mirror (driver door side, angled directly toward driver's eyes)
+            Vector3 leftMirrorPos = eyePos + new Vector3(-0.46f, -0.095f, 0.66f);
+            Renderer leftGlass = BuildSingleWingMirror(
+                mirrorsRoot.transform, "SideMirror_Left", leftMirrorPos, eyePos,
+                glassW: 0.185f, glassH: 0.112f, isLeft: true, housingMat, trimMat);
+
+            // Right Wing Mirror (passenger door side, scaled slightly larger for crisp readability across cabin)
+            Vector3 rightMirrorPos = eyePos + new Vector3(0.62f, -0.095f, 0.84f);
+            Renderer rightGlass = BuildSingleWingMirror(
+                mirrorsRoot.transform, "SideMirror_Right", rightMirrorPos, eyePos,
+                glassW: 0.225f, glassH: 0.132f, isLeft: false, housingMat, trimMat);
+
+            // Rear-facing side mirror cameras mounted cleanly outside left & right doors (zero self-body obstruction!)
+            float camX = Mathf.Max(0.95f, carBounds.extents.x + 0.14f);
+            float camY = Mathf.Clamp(eyePos.y - 0.06f, 0.78f, 1.15f);
+            float camZ = eyePos.z + 0.34f;
+
+            var leftCamGo = new GameObject("SideMirrorCamera_Left");
+            leftCamGo.transform.SetParent(bodyRoot, false);
+            leftCamGo.transform.localPosition = new Vector3(-camX, camY, camZ);
+            leftCamGo.transform.localRotation = Quaternion.Euler(2.5f, 191f, 0f); // Backward + slightly outward left
+            var leftCam = leftCamGo.AddComponent<Camera>();
+
+            var rightCamGo = new GameObject("SideMirrorCamera_Right");
+            rightCamGo.transform.SetParent(bodyRoot, false);
+            rightCamGo.transform.localPosition = new Vector3(camX, camY, camZ);
+            rightCamGo.transform.localRotation = Quaternion.Euler(2.5f, 169f, 0f); // Backward + slightly outward right
+            var rightCam = rightCamGo.AddComponent<Camera>();
+
+            var ctrl = bodyRoot.gameObject.AddComponent<SideMirrorController>();
+            ctrl.Initialize(leftCam, rightCam, leftGlass, rightGlass, mirrorsRoot);
+            refs.SideMirrors = ctrl;
+        }
+
+        private static Renderer BuildSingleWingMirror(
+            Transform parent,
+            string mirrorName,
+            Vector3 mirrorPos,
+            Vector3 eyePos,
+            float glassW,
+            float glassH,
+            bool isLeft,
+            Material housingMat,
+            Material trimMat)
+        {
+            var root = new GameObject(mirrorName).transform;
+            root.SetParent(parent, false);
+            root.localPosition = mirrorPos;
+            // Unity's Quad front face is -Z, so pointing +Z along (mirrorPos - eyePos) aims the glass directly at the driver's eye!
+            root.localRotation = Quaternion.LookRotation((mirrorPos - eyePos).normalized, Vector3.up);
+
+            // Sleek dark carbon/gloss outer BMW M-style housing shell behind the mirror glass
+            CreatePart(PrimitiveType.Cube, "MirrorHousing", root,
+                new Vector3(0f, 0f, 0.015f), Vector3.zero, new Vector3(glassW + 0.024f, glassH + 0.022f, 0.024f), housingMat);
+
+            // Subtle crisp metallic inner bezel frame around the mirror glass
+            CreatePart(PrimitiveType.Cube, "MirrorBezel", root,
+                new Vector3(0f, 0f, 0.004f), Vector3.zero, new Vector3(glassW + 0.010f, glassH + 0.010f, 0.006f), trimMat);
+
+            // Aerodynamic wing-mirror mounting arm tucking down toward the door sill
+            float armDirX = isLeft ? 1f : -1f;
+            CreatePart(PrimitiveType.Cube, "MirrorArm", root,
+                new Vector3(armDirX * (glassW * 0.48f), -glassH * 0.42f, 0.018f),
+                new Vector3(0f, 0f, isLeft ? 22f : -22f),
+                new Vector3(0.065f, 0.022f, 0.022f),
+                housingMat);
+
+            // Mirror reflective glass quad (faces -Z straight toward driver's eyes; UV horizontally flipped by SideMirrorController)
+            var glassGo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            glassGo.name = "MirrorGlass";
+            glassGo.transform.SetParent(root, false);
+            glassGo.transform.localPosition = new Vector3(0f, 0f, -0.001f);
+            glassGo.transform.localRotation = Quaternion.identity;
+            glassGo.transform.localScale = new Vector3(glassW, glassH, 1f);
+            var col = glassGo.GetComponent<Collider>();
+            if (col != null) Object.DestroyImmediate(col);
+
+            return glassGo.GetComponent<Renderer>();
         }
 
         private static GameObject CreatePart(

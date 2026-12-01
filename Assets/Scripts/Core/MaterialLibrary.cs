@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace RacingGame
@@ -19,6 +20,13 @@ namespace RacingGame
         private static Texture2D _flakeNormalMap;
         private static Texture2D _carbonAlbedoTex;
         private static Texture2D _carbonNormalTex;
+
+        // Cached static procedural track materials (eliminates redundant texture baking & VRAM leaks on track switch!)
+        private static Material _cachedRoadMat;
+        private static Material _cachedCurbMat;
+        private static Material _cachedGrassMat;
+        private static Material _cachedCityGroundMat;
+        private static readonly Dictionary<int, Material> _cachedCheckerMats = new Dictionary<int, Material>();
 
         public static Mesh QuadMesh
         {
@@ -234,6 +242,8 @@ namespace RacingGame
         /// </summary>
         public static Material CreateRoadMaterial()
         {
+            if (_cachedRoadMat != null) return _cachedRoadMat;
+
             int w = 256;
             int h = 256;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true);
@@ -274,6 +284,7 @@ namespace RacingGame
             var mat = CreateLit(Color.white, 0.05f, 0.22f);
             if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
             if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+            _cachedRoadMat = mat;
             return mat;
         }
 
@@ -282,6 +293,8 @@ namespace RacingGame
         /// </summary>
         public static Material CreateCurbMaterial()
         {
+            if (_cachedCurbMat != null) return _cachedCurbMat;
+
             int w = 64;
             int h = 64;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true);
@@ -302,6 +315,7 @@ namespace RacingGame
             var mat = CreateLit(Color.white, 0.0f, 0.25f);
             if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
             if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+            _cachedCurbMat = mat;
             return mat;
         }
 
@@ -310,6 +324,10 @@ namespace RacingGame
         /// </summary>
         public static Material CreateCheckerMaterial(int tilesX = 12, int tilesY = 2)
         {
+            int key = (tilesX << 16) ^ tilesY;
+            if (_cachedCheckerMats.TryGetValue(key, out Material cached) && cached != null)
+                return cached;
+
             int w = 256;
             int h = 64;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true);
@@ -331,6 +349,7 @@ namespace RacingGame
             var mat = CreateLit(Color.white, 0.05f, 0.3f);
             if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", tex);
             if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", tex);
+            _cachedCheckerMats[key] = mat;
             return mat;
         }
 
@@ -339,6 +358,8 @@ namespace RacingGame
         /// </summary>
         public static Material CreateGrassMaterial()
         {
+            if (_cachedGrassMat != null) return _cachedGrassMat;
+
             int w = 128;
             int h = 128;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true);
@@ -370,6 +391,7 @@ namespace RacingGame
                 mat.SetTexture("_MainTex", tex);
                 mat.SetTextureScale("_MainTex", new Vector2(80f, 80f));
             }
+            _cachedGrassMat = mat;
             return mat;
         }
 
@@ -378,6 +400,8 @@ namespace RacingGame
         /// </summary>
         public static Material CreateCityGroundMaterial()
         {
+            if (_cachedCityGroundMat != null) return _cachedCityGroundMat;
+
             int w = 128;
             int h = 128;
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, true);
@@ -407,6 +431,7 @@ namespace RacingGame
                 mat.SetTexture("_MainTex", tex);
                 mat.SetTextureScale("_MainTex", new Vector2(110f, 110f));
             }
+            _cachedCityGroundMat = mat;
             return mat;
         }
 

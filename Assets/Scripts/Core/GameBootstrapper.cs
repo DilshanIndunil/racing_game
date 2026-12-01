@@ -27,6 +27,9 @@ namespace RacingGame
             // Keep game rendering smoothly across dual monitors even when OS window focus shifts
             Application.runInBackground = true;
 
+            // Apply saved Graphics Quality preset & VSync/FPS cap immediately at startup
+            GraphicsQualitySettings.EnsureLoadedAndApply();
+
             ConfigureAtmosphereAndLighting();
             ConfigureCinemaPostProcessing();
 

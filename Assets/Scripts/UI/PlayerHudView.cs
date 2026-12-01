@@ -73,6 +73,20 @@ namespace RacingGame
         private Text _bannerText;
         private GameObject _wrongWayBadge;
 
+        // Cached HUD display values to eliminate per-frame string GC & unnecessary UI Canvas mesh rebuilds
+        private int _lastPlace = -1;
+        private int _lastTotalCars = -1;
+        private int _lastLapCentisec = -1;
+        private int _lastCompletedLapCount = -1;
+        private float _lastBestLapTime = -1f;
+        private int _lastRadarSec = -1;
+        private int _lastSpeedInt = -1;
+        private int _lastGear = -99;
+        private int _lastBoostState = -1;
+        private string _lastCountdownStr = null;
+        private string _lastBannerStr = null;
+        private bool _lastWrongWay = false;
+
         public PlayerHudView(
             RaceManager race,
             int playerIndex,
@@ -551,28 +565,49 @@ namespace RacingGame
 
         private void UpdateTopRightWidget(ArcadeCarController player)
         {
-            _placeCurrentText.text = player.RacePosition.ToString();
-            _placeTotalText.text = $"/{_race.AllCars.Count}";
+            if (_lastPlace != player.RacePosition)
+            {
+                _lastPlace = player.RacePosition;
+                _placeCurrentText.text = _lastPlace.ToString();
+            }
 
+            int totalCars = _race.AllCars.Count;
+            if (_lastTotalCars != totalCars)
+            {
+                _lastTotalCars = totalCars;
+                _placeTotalText.text = $"/{totalCars}";
+            }
+
+            // Update live lap timer at 20 Hz (0.05s steps -> buttery smooth visual readout with 3x fewer string allocs & Canvas rebuilds!)
             float currentLapElapsed = Mathf.Max(0f, _race.RaceElapsedTime - player.CurrentLapStartTime);
-            _currentLapSplitText.text = FormatShortSplit(currentLapElapsed);
+            int lapCentisec = Mathf.FloorToInt(currentLapElapsed * 20f) * 5;
+            if (_lastLapCentisec != lapCentisec)
+            {
+                _lastLapCentisec = lapCentisec;
+                _currentLapSplitText.text = FormatShortSplit(currentLapElapsed);
+            }
 
             var splits = player.CompletedLapTimes;
-            for (int i = 0; i < _completedLapTexts.Length; i++)
+            if (_lastCompletedLapCount != splits.Count || !Mathf.Approximately(_lastBestLapTime, player.BestLapTime))
             {
-                int splitIdx = splits.Count - 1 - i;
-                if (splitIdx >= 0)
+                _lastCompletedLapCount = splits.Count;
+                _lastBestLapTime = player.BestLapTime;
+                for (int i = 0; i < _completedLapTexts.Length; i++)
                 {
-                    float t = splits[splitIdx];
-                    _completedLapTexts[i].text = FormatShortSplit(t);
-                    bool isBest = Mathf.Abs(t - player.BestLapTime) < 0.02f;
-                    _completedLapTexts[i].color = isBest
-                        ? new Color(0.42f, 0.96f, 0.88f, 0.98f)
-                        : new Color(0.58f, 0.76f, 1f, 0.86f);
-                }
-                else
-                {
-                    _completedLapTexts[i].text = "";
+                    int splitIdx = splits.Count - 1 - i;
+                    if (splitIdx >= 0)
+                    {
+                        float t = splits[splitIdx];
+                        _completedLapTexts[i].text = FormatShortSplit(t);
+                        bool isBest = Mathf.Abs(t - player.BestLapTime) < 0.02f;
+                        _completedLapTexts[i].color = isBest
+                            ? new Color(0.42f, 0.96f, 0.88f, 0.98f)
+                            : new Color(0.58f, 0.76f, 1f, 0.86f);
+                    }
+                    else if (_completedLapTexts[i].text.Length > 0)
+                    {
+                        _completedLapTexts[i].text = "";
+                    }
                 }
             }
         }
@@ -602,15 +637,30 @@ namespace RacingGame
                 }
             }
 
-            int mins = Mathf.FloorToInt(_race.RaceElapsedTime / 60f);
-            int secs = Mathf.FloorToInt(_race.RaceElapsedTime % 60f);
-            _radarTimerText.text = $"{mins:00}:{secs:00}";
+            int totalSecs = Mathf.FloorToInt(Mathf.Max(0f, _race.RaceElapsedTime));
+            if (_lastRadarSec != totalSecs)
+            {
+                _lastRadarSec = totalSecs;
+                int mins = totalSecs / 60;
+                int secs = totalSecs % 60;
+                _radarTimerText.text = $"{mins:00}:{secs:00}";
+            }
         }
 
         private void UpdateBottomRightSpeedometer(ArcadeCarController player)
         {
-            _speedText.text = Mathf.RoundToInt(player.SpeedKmh).ToString();
-            _gearText.text = player.CurrentGear < 0 ? "R" : player.CurrentGear.ToString();
+            int speedInt = Mathf.RoundToInt(player.SpeedKmh);
+            if (_lastSpeedInt != speedInt)
+            {
+                _lastSpeedInt = speedInt;
+                _speedText.text = speedInt.ToString();
+            }
+
+            if (_lastGear != player.CurrentGear)
+            {
+                _lastGear = player.CurrentGear;
+                _gearText.text = _lastGear < 0 ? "R" : _lastGear.ToString();
+            }
 
             float rpmVal = Mathf.Clamp01(player.NormalizedRPM);
             float litCount = Mathf.Lerp(1.2f, TachSegmentCount, rpmVal);
@@ -638,15 +688,20 @@ namespace RacingGame
                 }
             }
 
-            if (player.IsBoosting)
+            int boostState = player.IsBoosting ? 1 : 0;
+            if (_lastBoostState != boostState)
             {
-                _modeTitleText.text = "BOOST";
-                _modeTitleText.color = new Color(0.28f, 0.94f, 1f);
-            }
-            else
-            {
-                _modeTitleText.text = "RACE";
-                _modeTitleText.color = new Color(1f, 0.24f, 0.30f);
+                _lastBoostState = boostState;
+                if (player.IsBoosting)
+                {
+                    _modeTitleText.text = "BOOST";
+                    _modeTitleText.color = new Color(0.28f, 0.94f, 1f);
+                }
+                else
+                {
+                    _modeTitleText.text = "RACE";
+                    _modeTitleText.color = new Color(1f, 0.24f, 0.30f);
+                }
             }
 
             bool drifting = player.IsDrifting && _race.State == RaceState.Racing;
@@ -667,24 +722,48 @@ namespace RacingGame
 
         private void UpdateCenterAlerts(ArcadeCarController player)
         {
-            bool showCountdown = !string.IsNullOrEmpty(_race.CountdownText);
-            _countdownText.gameObject.SetActive(showCountdown);
+            string cdText = _race.CountdownText;
+            bool showCountdown = !string.IsNullOrEmpty(cdText);
+            if (_countdownText.gameObject.activeSelf != showCountdown)
+                _countdownText.gameObject.SetActive(showCountdown);
             if (showCountdown)
             {
-                _countdownText.text = _race.CountdownText;
-                _countdownText.color = _race.CountdownText == "GO!"
-                    ? new Color(0.2f, 1f, 0.4f)
-                    : Color.white;
+                if (_lastCountdownStr != cdText)
+                {
+                    _lastCountdownStr = cdText;
+                    _countdownText.text = cdText;
+                    _countdownText.color = cdText == "GO!"
+                        ? new Color(0.2f, 1f, 0.4f)
+                        : Color.white;
+                }
                 float scale = 1f + _race.CountdownPopTimer * 0.45f;
                 _countdownText.rectTransform.localScale = Vector3.one * scale;
+            }
+            else
+            {
+                _lastCountdownStr = null;
             }
 
             string msg = _race.GetPlayerBanner(_playerIndex);
             bool showBanner = !string.IsNullOrEmpty(msg);
-            _bannerText.gameObject.SetActive(showBanner);
-            if (showBanner) _bannerText.text = msg;
+            if (_bannerText.gameObject.activeSelf != showBanner)
+                _bannerText.gameObject.SetActive(showBanner);
+            if (showBanner && _lastBannerStr != msg)
+            {
+                _lastBannerStr = msg;
+                _bannerText.text = msg;
+            }
+            else if (!showBanner)
+            {
+                _lastBannerStr = null;
+            }
 
-            _wrongWayBadge.SetActive(player.IsWrongWay && _race.State == RaceState.Racing && !player.HasFinished);
+            bool wrongWay = player.IsWrongWay && _race.State == RaceState.Racing && !player.HasFinished;
+            if (_lastWrongWay != wrongWay || _wrongWayBadge.activeSelf != wrongWay)
+            {
+                _lastWrongWay = wrongWay;
+                _wrongWayBadge.SetActive(wrongWay);
+            }
         }
 
         private static string FormatShortSplit(float seconds)
