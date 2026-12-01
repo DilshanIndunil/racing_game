@@ -96,8 +96,8 @@ namespace RacingGame
             RegisterChildrenOrSelf(scenery.Find("RoadsideCityBuildings"), 560f, 16f);
             RegisterChildrenOrSelf(scenery.Find("TracksideAudience"), 260f, 14f);
             RegisterChildrenOrSelf(scenery.Find("NearTrackMountains"), 900f, 24f);
-            RegisterChildrenOrSelf(scenery.Find("BackgroundCitySkyline"), 1400f, 35f);
-            RegisterChildrenOrSelf(scenery.Find("HorizonMountainRange"), 3400f, 60f);
+            RegisterChildrenOrSelf(scenery.Find("BackgroundCitySkyline"), 1650f, 35f);
+            RegisterChildrenOrSelf(scenery.Find("HorizonMountainRange"), 4400f, 65f);
         }
 
         private void RegisterChildrenOrSelf(Transform container, float maxDist, float padding)

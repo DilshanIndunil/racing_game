@@ -14,7 +14,8 @@ namespace RacingGame
         {
             ChaseClose = 0,
             ChaseFar = 1,
-            HoodCam = 2
+            FirstPerson = 2,
+            HoodCam = 3
         }
 
         [Header("Alt + Mouse Free-Look")]
@@ -24,13 +25,17 @@ namespace RacingGame
 
         public ArcadeCarController Target { get; private set; }
         public CameraMode CurrentMode { get; private set; } = CameraMode.ChaseClose;
+        public bool IsFirstPerson => CurrentMode == CameraMode.FirstPerson;
         public bool ShowcaseOrbit { get; set; } = true;
         public bool AllowMouseFreeLook { get; set; } = true;
         public bool IsFreeLooking { get; private set; }
 
+        private CameraMode _lastThirdPersonMode = CameraMode.ChaseClose;
+        private float _cockpitSteerLookYaw;
         private Transform _countdownStarterFocus;
         private Camera _cam;
         private Vector3 _smoothedForward = Vector3.forward;
+        private float _smoothedSlopeY;
         private float _shakeAmount;
         private float _orbitAngle = 25f;
 
@@ -56,17 +61,19 @@ namespace RacingGame
         {
             _cam = GetComponent<Camera>();
             _cam.nearClipPlane = 0.25f;
-            _cam.farClipPlane = 3500f;
+            _cam.farClipPlane = 4500f;
             _cam.fieldOfView = 64f;
         }
 
         private void OnDisable()
         {
+            if (Target != null) Target.SetCockpitViewActive(false);
             ReleaseFreeLookCursor();
         }
 
         private void OnDestroy()
         {
+            if (Target != null) Target.SetCockpitViewActive(false);
             ReleaseFreeLookCursor();
         }
 
@@ -74,6 +81,7 @@ namespace RacingGame
         {
             if (Target != null)
             {
+                Target.SetCockpitViewActive(false);
                 Target.OnCollisionImpact -= HandleImpact;
                 Target.OnBoostPadTriggered -= HandleBoostPad;
             }
@@ -146,7 +154,36 @@ namespace RacingGame
 
         public void CycleCameraMode()
         {
-            CurrentMode = (CameraMode)(((int)CurrentMode + 1) % 3);
+            if (CurrentMode == CameraMode.ChaseClose || CurrentMode == CameraMode.ChaseFar)
+                _lastThirdPersonMode = CurrentMode;
+
+            CurrentMode = (CameraMode)(((int)CurrentMode + 1) % 4);
+            SyncCockpitState();
+        }
+
+        /// <summary>
+        /// Dedicated single-button toggle (B key) between Third-Person view and First-Person Cockpit view!
+        /// </summary>
+        public void ToggleFirstPersonView()
+        {
+            if (CurrentMode == CameraMode.FirstPerson)
+            {
+                CurrentMode = _lastThirdPersonMode;
+            }
+            else
+            {
+                if (CurrentMode == CameraMode.ChaseClose || CurrentMode == CameraMode.ChaseFar)
+                    _lastThirdPersonMode = CurrentMode;
+                CurrentMode = CameraMode.FirstPerson;
+            }
+            SyncCockpitState();
+        }
+
+        private void SyncCockpitState()
+        {
+            bool cockpitNow = (CurrentMode == CameraMode.FirstPerson) && !ShowcaseOrbit && !_introActive && _countdownStarterFocus == null;
+            if (Target != null) Target.SetCockpitViewActive(cockpitNow);
+            if (_cam != null) _cam.nearClipPlane = cockpitNow ? 0.05f : 0.25f;
         }
 
         public void SnapToTarget()
@@ -196,6 +233,8 @@ namespace RacingGame
 
             if (ShowcaseOrbit || Time.timeScale < 0.01f)
             {
+                if (ShowcaseOrbit && Target.IsCockpitViewActive) Target.SetCockpitViewActive(false);
+                if (ShowcaseOrbit && _cam != null) _cam.nearClipPlane = 0.25f;
                 ReleaseFreeLookCursor();
                 IsFreeLooking = false;
                 if (ShowcaseOrbit)
@@ -214,6 +253,8 @@ namespace RacingGame
             // --- 3-Phase Cinematic Race-Start Intro Camera (Grid Sweep -> Wheel Close-Up -> Rear Orbit -> Chase Cam) ---
             if (_introActive)
             {
+                if (Target.IsCockpitViewActive) Target.SetCockpitViewActive(false);
+                if (_cam != null) _cam.nearClipPlane = 0.25f;
                 UpdateStartIntroCamera(dt);
                 return;
             }
@@ -221,6 +262,8 @@ namespace RacingGame
             // Legacy fallback focus if ever set directly
             if (_countdownStarterFocus != null)
             {
+                if (Target.IsCockpitViewActive) Target.SetCockpitViewActive(false);
+                if (_cam != null) _cam.nearClipPlane = 0.25f;
                 ReleaseFreeLookCursor();
                 Vector3 fwd = Target.transform.forward;
                 fwd.y = 0f;
@@ -288,13 +331,69 @@ namespace RacingGame
                 }
             }
 
-            // Compute desired forward reference
-            Vector3 carFwd = Target.transform.forward;
+            // --- Dedicated First-Person Cockpit View (inside the car behind the rotating steering wheel!) ---
+            if (CurrentMode == CameraMode.FirstPerson)
+            {
+                if (!Target.IsCockpitViewActive) Target.SetCockpitViewActive(true);
+                if (_cam.nearClipPlane > 0.06f) _cam.nearClipPlane = 0.05f;
+
+                Transform anchor = Target.CockpitCameraAnchor;
+                Vector3 eyePos;
+                Quaternion baseEyeRot;
+
+                if (anchor != null)
+                {
+                    eyePos = anchor.position;
+                    baseEyeRot = anchor.rotation;
+                }
+                else
+                {
+                    Transform body = Target.VisualBodyTransform != null ? Target.VisualBodyTransform : Target.transform;
+                    eyePos = body.TransformPoint(new Vector3(-0.35f, 1.07f, -0.14f));
+                    baseEyeRot = body.rotation * Quaternion.Euler(5f, 0f, 0f);
+                }
+
+                // Subtle apex look-into-corner head turn + Alt+Mouse cockpit look-around
+                float targetApexYaw = Target.ControlsEnabled ? (Target.SteerInput * 4.8f) : 0f;
+                _cockpitSteerLookYaw = Mathf.Lerp(_cockpitSteerLookYaw, targetApexYaw, dt * 7f);
+
+                float cockpitFreeYaw = Mathf.Clamp(_freeLookYaw, -72f, 72f) * _freeLookBlend;
+                float cockpitFreePitch = Mathf.Clamp(_freeLookPitch, -14f, 24f) * _freeLookBlend;
+
+                transform.position = eyePos;
+                if (_shakeAmount > 0.001f)
+                {
+                    transform.position += Random.insideUnitSphere * (_shakeAmount * 0.25f);
+                    _shakeAmount = Mathf.MoveTowards(_shakeAmount, 0f, dt * 2.4f);
+                }
+
+                transform.rotation = baseEyeRot * Quaternion.Euler(cockpitFreePitch, _cockpitSteerLookYaw + cockpitFreeYaw, 0f);
+
+                float cockpitFov = 65f + Target.NormalizedSpeed * 8f + (Target.IsBoosting ? 6.5f : 0f);
+                _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, cockpitFov, dt * 7f);
+                return;
+            }
+
+            if (Target.IsCockpitViewActive) Target.SetCockpitViewActive(false);
+            if (_cam.nearClipPlane < 0.20f) _cam.nearClipPlane = 0.25f;
+
+            // Compute desired forward reference + smoothed slope pitch for steep climbs & downhill drops
+            Vector3 rawCarFwd = Target.transform.forward;
+            float slopeY = Mathf.Clamp(rawCarFwd.y, -0.35f, 0.35f);
+            _smoothedSlopeY = Mathf.Lerp(_smoothedSlopeY, slopeY, dt * 4.8f);
+
+            Vector3 carFwd = rawCarFwd;
             carFwd.y = 0f;
             if (carFwd.sqrMagnitude < 0.001f) carFwd = Vector3.forward;
             carFwd.Normalize();
 
             _smoothedForward = Vector3.Slerp(_smoothedForward, carFwd, dt * 7.5f).normalized;
+
+            // Slope-adaptive vertical offset: lifts gently on downhill drops so you clearly see the road below,
+            // and tilts look-ahead up along mountain climbs so you clearly see upcoming crests & corners!
+            float downhillCamLift = Mathf.Max(0f, -_smoothedSlopeY) * 5.2f;
+            float uphillCamDrop = Mathf.Max(0f, _smoothedSlopeY) * 1.4f;
+            float slopeLookShiftY = _smoothedSlopeY * 10.5f;
 
             // Default camera target position & look point for the active mode
             Vector3 defaultPos;
@@ -305,8 +404,8 @@ namespace RacingGame
             switch (CurrentMode)
             {
                 case CameraMode.ChaseFar:
-                    defaultPos = Target.transform.position - _smoothedForward * 11.2f + Vector3.up * 4.6f;
-                    defaultLook = Target.transform.position + _smoothedForward * 10f + Vector3.up * 1.3f;
+                    defaultPos = Target.transform.position - _smoothedForward * 11.2f + Vector3.up * (4.6f + downhillCamLift - uphillCamDrop);
+                    defaultLook = Target.transform.position + _smoothedForward * 10f + Vector3.up * (1.3f + slopeLookShiftY);
                     baseFov = 66f;
                     freeOrbitDist = 11.2f;
                     break;
@@ -319,8 +418,8 @@ namespace RacingGame
                     break;
 
                 default: // ChaseClose
-                    defaultPos = Target.transform.position - _smoothedForward * 7.8f + Vector3.up * 3.25f;
-                    defaultLook = Target.transform.position + _smoothedForward * 9f + Vector3.up * 1.25f;
+                    defaultPos = Target.transform.position - _smoothedForward * 7.8f + Vector3.up * (3.25f + downhillCamLift - uphillCamDrop);
+                    defaultLook = Target.transform.position + _smoothedForward * 9f + Vector3.up * (1.25f + slopeLookShiftY);
                     baseFov = 63f;
                     freeOrbitDist = 8.2f;
                     break;

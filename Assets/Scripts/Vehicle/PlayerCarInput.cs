@@ -51,6 +51,7 @@ namespace RacingGame
             bool boost = false;
             bool resetPressed = false;
             bool camPressed = false;
+            bool firstPersonTogglePressed = false;
 
             var kb = Keyboard.current;
             if (kb != null)
@@ -65,6 +66,18 @@ namespace RacingGame
                 boost = ControlBindings.IsKeyPressed(kb, PlayerIndex, ControlAction.Boost, IsSinglePlayerMode);
                 resetPressed = ControlBindings.WasKeyPressedThisFrame(kb, PlayerIndex, ControlAction.Reset, IsSinglePlayerMode);
                 camPressed = ControlBindings.WasKeyPressedThisFrame(kb, PlayerIndex, ControlAction.Camera, IsSinglePlayerMode);
+
+                // Dedicated single-button First-Person <-> Third-Person toggle: B key (P1 / Single Player), N / Num . (P2)
+                if (PlayerIndex == 1 && !ControlBindings.IsKeyBoundAnywhere(Key.B) && kb.bKey.wasPressedThisFrame)
+                {
+                    firstPersonTogglePressed = true;
+                }
+                else if (PlayerIndex == 2 &&
+                         ((!ControlBindings.IsKeyBoundAnywhere(Key.N) && kb.nKey.wasPressedThisFrame) ||
+                          (!ControlBindings.IsKeyBoundAnywhere(Key.NumpadPeriod) && kb.numpadPeriodKey.wasPressedThisFrame)))
+                {
+                    firstPersonTogglePressed = true;
+                }
             }
 
             // Assign Gamepad 0 to Player 1, Gamepad 1 to Player 2 when connected
@@ -107,7 +120,11 @@ namespace RacingGame
                 _car.ResetToTrack();
             }
 
-            if (camPressed && _camera != null)
+            if (firstPersonTogglePressed && _camera != null)
+            {
+                _camera.ToggleFirstPersonView();
+            }
+            else if (camPressed && _camera != null)
             {
                 _camera.CycleCameraMode();
             }

@@ -53,6 +53,9 @@ namespace RacingGame
         public int CurrentGear { get; private set; } = 1;
         public float CurrentRpm { get; private set; } = 950f;
         public float NormalizedRPM { get; private set; }
+        public Transform CockpitCameraAnchor => _visuals.CockpitCameraAnchor;
+        public Transform VisualBodyTransform => _visuals.VisualBody;
+        public bool IsCockpitViewActive { get; private set; }
 
         // Race Progress (updated by RaceManager)
         public int CurrentLap { get; set; } = 1;
@@ -132,12 +135,53 @@ namespace RacingGame
             IsPlayer = PlayerIndex > 0;
 
             SetupPhysicsBody();
-            _visuals = BuildVisualsForSpec(Spec, IsPlayer && enableRealtimeProbe);
+            _visuals = BuildVisualsForSpec(Spec, IsPlayer && enableRealtimeProbe, IsPlayer);
             Nitro = MaxNitro * 0.6f;
             CurrentRpm = Spec.IdleRpm;
         }
 
-        private CarVisualRefs BuildVisualsForSpec(CarPhysicsSpec spec, bool isPlayer)
+        /// <summary>
+        /// Toggles interior First-Person cockpit visibility: shows this BMW's vehicle-specific steering wheel & dashboard,
+        /// hides obstructing static interior shells, and makes the tinted windshield crystal-clear from inside.
+        /// </summary>
+        public void SetCockpitViewActive(bool active)
+        {
+            if (IsCockpitViewActive == active) return;
+            IsCockpitViewActive = active;
+
+            if (_visuals.CockpitRigRoot != null)
+            {
+                _visuals.CockpitRigRoot.SetActive(active);
+            }
+
+            if (_visuals.InteriorHideInFirstPerson != null)
+            {
+                for (int i = 0; i < _visuals.InteriorHideInFirstPerson.Length; i++)
+                {
+                    if (_visuals.InteriorHideInFirstPerson[i] != null)
+                        _visuals.InteriorHideInFirstPerson[i].enabled = !active;
+                }
+            }
+
+            if (_visuals.WindowGlassMaterials != null && _visuals.WindowGlassExteriorColors != null)
+            {
+                for (int i = 0; i < _visuals.WindowGlassMaterials.Length && i < _visuals.WindowGlassExteriorColors.Length; i++)
+                {
+                    var mat = _visuals.WindowGlassMaterials[i];
+                    if (mat == null) continue;
+                    Color c = _visuals.WindowGlassExteriorColors[i];
+                    if (active)
+                    {
+                        // Crystal-clear glass from driver seat so the road ahead is 100% sharp & bright
+                        c = new Color(0.85f, 0.92f, 0.98f, 0.05f);
+                    }
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", c);
+                    if (mat.HasProperty("_Color")) mat.SetColor("_Color", c);
+                }
+            }
+        }
+
+        private CarVisualRefs BuildVisualsForSpec(CarPhysicsSpec spec, bool enableRealtimeProbe, bool buildCockpit)
         {
             var cfg = Resources.Load<PlayerCarModelConfig>("PlayerCarModelConfig");
 
@@ -157,9 +201,11 @@ namespace RacingGame
                         cfg.AnimateDetectedWheels,
                         cfg.EnhanceImportedMaterials,
                         paintCol,
-                        isPlayer,
+                        enableRealtimeProbe,
                         spec.FrontCamberDeg,
-                        spec.RearCamberDeg);
+                        spec.RearCamberDeg,
+                        spec.CatalogId,
+                        buildCockpit);
                 }
             }
             else
@@ -179,9 +225,11 @@ namespace RacingGame
                             entry.AnimateDetectedWheels,
                             entry.EnhanceImportedMaterials,
                             null,
-                            isPlayer,
+                            enableRealtimeProbe,
                             spec.FrontCamberDeg,
-                            spec.RearCamberDeg);
+                            spec.RearCamberDeg,
+                            spec.CatalogId,
+                            buildCockpit);
                     }
                 }
             }
@@ -193,13 +241,21 @@ namespace RacingGame
                 if (fallbackFbx != null)
                 {
                     return CustomCarModelBuilder.BuildFromPrefab(
-                        transform, fallbackFbx, isPlayer: isPlayer,
-                        frontCamberDeg: spec.FrontCamberDeg, rearCamberDeg: spec.RearCamberDeg);
+                        transform, fallbackFbx, isPlayer: enableRealtimeProbe,
+                        frontCamberDeg: spec.FrontCamberDeg, rearCamberDeg: spec.RearCamberDeg,
+                        catalogId: spec.CatalogId, buildCockpit: buildCockpit);
                 }
             }
 #endif
 
-            return CarMeshBuilder.BuildCarVisuals(transform, spec.MinimapColor, Color.white);
+            var fallbackRefs = CarMeshBuilder.BuildCarVisuals(transform, spec.MinimapColor, Color.white);
+            if (buildCockpit && fallbackRefs.VisualBody != null)
+            {
+                CarCockpitBuilder.SetupCockpit(
+                    fallbackRefs.VisualBody, null, new Bounds(new Vector3(0f, 0.65f, 0f), new Vector3(1.9f, 1.3f, 4.5f)),
+                    spec.CatalogId, ref fallbackRefs);
+            }
+            return fallbackRefs;
         }
 
         private void SetupPhysicsBody()
@@ -319,7 +375,7 @@ namespace RacingGame
             for (int i = 0; i < GroundProbeOffsets.Length; i++)
             {
                 Vector3 origin = transform.TransformPoint(GroundProbeOffsets[i]);
-                int count = Physics.RaycastNonAlloc(origin, Vector3.down, _rayBuffer, 1.35f, ~0, QueryTriggerInteraction.Ignore);
+                int count = Physics.RaycastNonAlloc(origin, -transform.up, _rayBuffer, 1.65f, ~0, QueryTriggerInteraction.Ignore);
 
                 float closestDist = float.MaxValue;
                 Vector3 bestNormal = Vector3.up;
@@ -492,7 +548,8 @@ namespace RacingGame
                                           gearRatio * Spec.FinalDriveRatio * DrivetrainEfficiency;
                     float rawDriveForceN = wheelTorqueNm / Spec.WheelRadius;
 
-                    float speedCap = IsBoosting ? Spec.TopSpeedMs * 1.16f : Spec.TopSpeedMs * 1.03f;
+                    float downhillSpeedBonus = Mathf.Clamp(-fwd.y, 0f, 0.30f) * 0.48f;
+                    float speedCap = (IsBoosting ? Spec.TopSpeedMs * 1.16f : Spec.TopSpeedMs * 1.03f) * (1f + downhillSpeedBonus);
                     if (forwardSpeed > speedCap)
                     {
                         float over = Mathf.Clamp01((forwardSpeed - speedCap) / 6f);
@@ -542,11 +599,18 @@ namespace RacingGame
                     }
                 }
 
-                // 3. Aero Drag + Rolling Resistance
+                // 3. Aero Drag + Rolling Resistance + Real Slope Gravity (uphill pull & downhill pallam boost!)
                 if (vAbs > 0.05f)
                 {
                     float rollResN = RollingResistanceCoeff * totalNormalLoadN;
                     longitudinalForceN -= Mathf.Sign(forwardSpeed) * (aeroDragN + rollResN);
+                }
+
+                // Only apply slope gravity once race controls are live so parked cars stay steady on the grid
+                if (ControlsEnabled)
+                {
+                    float slopeGravityForceN = -Spec.MassKg * Gravity * fwd.y * 1.22f;
+                    longitudinalForceN += slopeGravityForceN;
                 }
 
                 float longAccel = longitudinalForceN / Spec.MassKg;
@@ -597,11 +661,14 @@ namespace RacingGame
                     yawRateDeg = (steer * Spec.MaxSteerAngleDeg * playerSteerSensMult * lowSpeedRamp * highSpeedFactor * gripFactor *
                                   trailBrakeAuthority * entryUndersteer * driftSteerBonus * reverseFlip) + counterSteerDamp;
 
-                    Quaternion deltaRot = Quaternion.Euler(0f, yawRateDeg * dt, 0f);
-                    _rb.MoveRotation(_rb.rotation * deltaRot);
+                    Quaternion yawedRot = _rb.rotation * Quaternion.Euler(0f, yawRateDeg * dt, 0f);
+                    // Smoothly pitch/roll chassis to conform to uphill climbs and downhill drops!
+                    Quaternion slopeAlign = Quaternion.FromToRotation(yawedRot * Vector3.up, _groundNormal) * yawedRot;
+                    Quaternion finalRot = Quaternion.Slerp(yawedRot, slopeAlign, Mathf.Clamp01(dt * 10.5f));
+                    _rb.MoveRotation(finalRot);
 
-                    fwd = Vector3.ProjectOnPlane(_rb.rotation * Vector3.forward, _groundNormal).normalized;
-                    right = Vector3.Cross(Vector3.up, fwd).normalized;
+                    fwd = Vector3.ProjectOnPlane(finalRot * Vector3.forward, _groundNormal).normalized;
+                    right = Vector3.Cross(_groundNormal, fwd).normalized;
 
                     // Progressive RWD Power-Oversteer: flooring throttle mid-corner breaks rear grip naturally!
                     bool rwdPowerOversteer = !wantDrift && _smoothedThrottle > 0.78f && Mathf.Abs(steer) > 0.55f &&
@@ -636,11 +703,12 @@ namespace RacingGame
                     newForwardSpeed -= Mathf.Min(Mathf.Abs(newLateralSpeed) * 0.22f, 4.5f) * dt;
                 }
 
+                // Preserve full 3D slope-aligned velocity so steep climbs never clamp/stutter and downhills stay planted!
                 Vector3 planarVel = fwd * newForwardSpeed + right * newLateralSpeed;
-                float verticalVel = Mathf.Min(vel.y, 1.2f);
-                _rb.linearVelocity = new Vector3(planarVel.x, verticalVel, planarVel.z);
+                float normalVel = Mathf.Min(Vector3.Dot(vel, _groundNormal), 0.75f);
+                _rb.linearVelocity = planarVel + _groundNormal * normalVel;
 
-                _rb.AddForce(-_groundNormal * (aeroDownforceN * 0.35f + Spec.MassKg * 2.5f), ForceMode.Force);
+                _rb.AddForce(-_groundNormal * (aeroDownforceN * 0.42f + Spec.MassKg * 4.2f), ForceMode.Force);
 
                 _currentYawRateRad = yawRateDeg * Mathf.Deg2Rad;
                 _rearWheelspinExtraMs = Mathf.Lerp(_rearWheelspinExtraMs, rearWheelspinTarget, dt * 10f);
@@ -653,7 +721,7 @@ namespace RacingGame
             }
             else
             {
-                _rb.AddForce(Vector3.down * 15f, ForceMode.Acceleration);
+                _rb.AddForce(Vector3.down * 17f, ForceMode.Acceleration);
                 _longitudinalAccel = Mathf.Lerp(_longitudinalAccel, 0f, dt * 4f);
                 _lateralAccel = Mathf.Lerp(_lateralAccel, 0f, dt * 4f);
                 _currentYawRateRad = 0f;
@@ -665,7 +733,8 @@ namespace RacingGame
             angVel.y = Mathf.Lerp(angVel.y, 0f, dt * 8f);
             _rb.angularVelocity = angVel;
 
-            if (transform.position.y < -10f)
+            float minSafeY = (_spline != null ? _spline.MinElevation : 0f) - 18f;
+            if (transform.position.y < minSafeY)
             {
                 ResetToTrack();
             }
@@ -812,6 +881,53 @@ namespace RacingGame
                     _visuals.FrontWheelSteerPivots[0].localRotation = Quaternion.Euler(0f, leftAngle, 0f);
                 if (_visuals.FrontWheelSteerPivots[1] != null)
                     _visuals.FrontWheelSteerPivots[1].localRotation = Quaternion.Euler(0f, rightAngle, 0f);
+            }
+
+            // --- 3b. First-Person Cockpit Steering Wheel Rotation & Live Interior Gauges ---
+            if (_visuals.SteeringWheelPivot != null)
+            {
+                float maxDeg = _visuals.MaxSteeringWheelAngleDeg > 10f ? _visuals.MaxSteeringWheelAngleDeg : 150f;
+                // Left steer (-1) rotates counter-clockwise (+Z); right steer (+1) rotates clockwise (-Z)
+                float wheelAngleZ = -(_currentSteerVisual / 30f) * maxDeg;
+                _visuals.SteeringWheelPivot.localRotation = _visuals.SteeringWheelRestLocalRot * Quaternion.Euler(0f, 0f, wheelAngleZ);
+            }
+
+            if (IsCockpitViewActive)
+            {
+                if (_visuals.CockpitRpmLedMaterials != null && _visuals.CockpitRpmLedMaterials.Length > 0)
+                {
+                    int totalLeds = _visuals.CockpitRpmLedMaterials.Length;
+                    float litCount = NormalizedRPM * totalLeds;
+                    bool redlineFlash = NormalizedRPM > 0.90f && (Mathf.Sin(Time.time * 32f) > 0f);
+                    int catId = Spec != null ? Spec.CatalogId : 0;
+
+                    for (int i = 0; i < totalLeds; i++)
+                    {
+                        var ledMat = _visuals.CockpitRpmLedMaterials[i];
+                        if (ledMat == null) continue;
+                        bool lit = (i + 0.35f) <= litCount || redlineFlash;
+                        Color emit = Color.black;
+                        if (lit)
+                        {
+                            if (IsBoosting) emit = new Color(0.15f, 2.6f, 3.6f);
+                            else if (i >= totalLeds - 3) emit = new Color(3.4f, 0.18f, 0.16f);
+                            else if (i >= totalLeds - 6) emit = new Color(2.8f, 1.8f, 0.12f);
+                            else emit = (catId == 2) ? new Color(1.6f, 0.35f, 3.2f) : new Color(0.18f, 2.6f, 0.55f);
+                        }
+                        if (ledMat.HasProperty("_EmissionColor")) ledMat.SetColor("_EmissionColor", emit);
+                    }
+                }
+
+                if (_visuals.CockpitSpeedNeedle != null)
+                {
+                    float speedAngle = Mathf.Lerp(128f, -128f, NormalizedSpeed);
+                    _visuals.CockpitSpeedNeedle.localRotation = Quaternion.Euler(0f, 0f, speedAngle);
+                }
+                if (_visuals.CockpitTachNeedle != null)
+                {
+                    float tachAngle = Mathf.Lerp(128f, -128f, NormalizedRPM);
+                    _visuals.CockpitTachNeedle.localRotation = Quaternion.Euler(0f, 0f, tachAngle);
+                }
             }
 
             // --- 4. Weight-Transfer Pitch, Roll & Curb Bump Heave ---

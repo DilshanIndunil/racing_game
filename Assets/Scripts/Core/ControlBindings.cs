@@ -285,8 +285,9 @@ namespace RacingGame
             string boost = FormatKeyName(GetKey(playerIndex, ControlAction.Boost));
             string drift = FormatKeyName(GetKey(playerIndex, ControlAction.Drift));
             string cam = FormatKeyName(GetKey(playerIndex, ControlAction.Camera));
+            string fpv = (playerIndex == 2) ? "N" : "B";
             string rst = FormatKeyName(GetKey(playerIndex, ControlAction.Reset));
-            return $"Drive: {drive}  |  Boost: {boost}  |  Drift: {drift}  |  Cam: {cam}  |  Reset: {rst}";
+            return $"Drive: {drive}  |  Boost: {boost}  |  Drift: {drift}  |  1st Person: {fpv}  |  Cam: {cam}  |  Reset: {rst}";
         }
     }
 }

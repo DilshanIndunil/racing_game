@@ -41,10 +41,12 @@ namespace RacingGame
         public float RoadWidth = 18f;
         public float CurbWidth = 1.6f;
         public float ShoulderWidth = 2.4f;
-        public int SampleCount = 640;
+        public int SampleCount = 800;
 
         public TrackSample[] Samples { get; private set; }
         public float TotalLength { get; private set; }
+        public float MinElevation { get; private set; }
+        public float MaxElevation { get; private set; }
 
         public void ApplyPreset(TrackPreset preset)
         {
@@ -86,6 +88,8 @@ namespace RacingGame
 
             TotalLength = accum;
             Samples = new TrackSample[SampleCount];
+            MinElevation = float.MaxValue;
+            MaxElevation = float.MinValue;
 
             int cursor = 0;
             for (int i = 0; i < SampleCount; i++)
@@ -99,6 +103,8 @@ namespace RacingGame
                 float segLen = Mathf.Max(0.0001f, rawLengths[cursor + 1] - rawLengths[cursor]);
                 float frac = Mathf.Clamp01((targetDist - rawLengths[cursor]) / segLen);
                 Vector3 pos = Vector3.Lerp(rawPoints[cursor], rawPoints[cursor + 1], frac);
+                if (pos.y < MinElevation) MinElevation = pos.y;
+                if (pos.y > MaxElevation) MaxElevation = pos.y;
 
                 Samples[i] = new TrackSample
                 {
@@ -107,6 +113,7 @@ namespace RacingGame
                     NormalizedT = (float)i / SampleCount
                 };
             }
+            if (MinElevation > MaxElevation) { MinElevation = 0f; MaxElevation = 0f; }
 
             // Compute tangent frames and curvature
             float stepDist = TotalLength / SampleCount;

@@ -49,7 +49,7 @@ namespace RacingGame
                 camGo.AddComponent<AudioListener>();
             }
             mainCam.clearFlags = CameraClearFlags.Skybox;
-            mainCam.farClipPlane = 3500f;
+            mainCam.farClipPlane = 4500f;
             mainCam.allowHDR = true;
             mainCam.allowMSAA = true;
             ApplyCameraCullDistances(mainCam);
@@ -70,7 +70,7 @@ namespace RacingGame
             cam2Go.transform.SetParent(transform, false);
             var cam2 = cam2Go.AddComponent<Camera>();
             cam2.clearFlags = CameraClearFlags.Skybox;
-            cam2.farClipPlane = 3500f;
+            cam2.farClipPlane = 4500f;
             cam2.nearClipPlane = 0.25f;
             cam2.allowHDR = true;
             cam2.allowMSAA = true;

@@ -22,7 +22,9 @@ namespace RacingGame
             Color? bodyPaintColor = null,
             bool isPlayer = false,
             float frontCamberDeg = -2.0f,
-            float rearCamberDeg = -1.8f)
+            float rearCamberDeg = -1.8f,
+            int catalogId = 0,
+            bool buildCockpit = false)
         {
             var refs = new CarVisualRefs
             {
@@ -132,6 +134,11 @@ namespace RacingGame
             {
                 AttachRealtimeReflectionProbe(root, finalBounds);
                 AttachCarLighting(bodyRoot, finalBounds, ref refs);
+            }
+
+            if (buildCockpit || isPlayer)
+            {
+                CarCockpitBuilder.SetupCockpit(bodyRoot, renderers, finalBounds, catalogId, ref refs);
             }
 
             return refs;

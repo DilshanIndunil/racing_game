@@ -21,6 +21,19 @@ namespace RacingGame
         public Light[] HeadlightLights;
         public Material BrakeOffMat;
         public Material BrakeOnMat;
+
+        // First-Person Cockpit View (per-vehicle steering wheel, live gauges, & crystal-clear windshield toggle)
+        public Transform CockpitCameraAnchor;
+        public GameObject CockpitRigRoot;
+        public Transform SteeringWheelPivot;
+        public Quaternion SteeringWheelRestLocalRot;
+        public float MaxSteeringWheelAngleDeg;
+        public Material[] CockpitRpmLedMaterials;
+        public Transform CockpitSpeedNeedle;
+        public Transform CockpitTachNeedle;
+        public Material[] WindowGlassMaterials;
+        public Color[] WindowGlassExteriorColors;
+        public Renderer[] InteriorHideInFirstPerson;
     }
 
     /// <summary>

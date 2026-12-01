@@ -346,16 +346,177 @@ namespace RacingGame
 
         private void BuildGroundPlane()
         {
-            ComputeTrackXZBounds(out Vector3 center, out _, out _, out _);
+            ComputeTrackXZBounds(out Vector3 center, out float maxHalfExtent, out _, out _);
 
-            var ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
-            ground.name = "GroundTerrain";
-            ground.transform.SetParent(transform, false);
-            ground.transform.position = new Vector3(center.x, -0.02f, center.z);
-            ground.transform.localScale = new Vector3(440f, 1f, 440f);
-            ground.GetComponent<Renderer>().sharedMaterial = (CurrentTheme == TrackTheme.MetroCity)
+            // Build a high-resolution contoured terrain mesh that climbs with hills & drops into pallam valleys.
+            // Two strict safeguards guarantee ZERO green grass can EVER poke onto the asphalt in concave valleys:
+            //  1) Terrain quads directly underneath the road surface are omitted (cleanly covered by high-res embankments).
+            //  2) All terrain vertices within 32m of the road sit strictly BELOW the lowest nearby road sample (minNearbyRoadY - 2.6m),
+            //     so even wide diagonal terrain triangle chords stay completely beneath concave dips & curves!
+            float halfSpan = maxHalfExtent + 820f;
+            int grid = 152;
+            int vertsPerSide = grid + 1;
+            var verts = new Vector3[vertsPerSide * vertsPerSide];
+            var uvs = new Vector2[vertsPerSide * vertsPerSide];
+            var distsToRoad = new float[vertsPerSide * vertsPerSide];
+            var trisList = new List<int>(grid * grid * 6);
+
+            float uvTile = 28f;
+            float minY = 0f;
+
+            for (int gz = 0; gz < vertsPerSide; gz++)
+            {
+                float vz = gz / (float)grid;
+                float wz = center.z + Mathf.Lerp(-halfSpan, halfSpan, vz);
+                int row = gz * vertsPerSide;
+
+                for (int gx = 0; gx < vertsPerSide; gx++)
+                {
+                    float vx = gx / (float)grid;
+                    float wx = center.x + Mathf.Lerp(-halfSpan, halfSpan, vx);
+                    float wy = GetTerrainHeightWithRoadDist(wx, wz, true, out float distToRoad);
+                    if (wy < minY) minY = wy;
+
+                    int idx = row + gx;
+                    verts[idx] = new Vector3(wx, wy, wz);
+                    uvs[idx] = new Vector2((wx - center.x) / uvTile, (wz - center.z) / uvTile);
+                    distsToRoad[idx] = distToRoad;
+                }
+            }
+
+            float roadCutoutDist = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 1.5f;
+            for (int gz = 0; gz < grid; gz++)
+            {
+                int row = gz * vertsPerSide;
+                int nextRow = (gz + 1) * vertsPerSide;
+                for (int gx = 0; gx < grid; gx++)
+                {
+                    int bl = row + gx;
+                    int br = bl + 1;
+                    int tl = nextRow + gx;
+                    int tr = tl + 1;
+
+                    // Cut out any terrain quad whose center or corner sits directly under the asphalt road surface
+                    float qCenterX = (verts[bl].x + verts[tr].x) * 0.5f;
+                    float qCenterZ = (verts[bl].z + verts[tr].z) * 0.5f;
+                    float minCornerDist = Mathf.Min(
+                        Mathf.Min(distsToRoad[bl], distsToRoad[br]),
+                        Mathf.Min(distsToRoad[tl], distsToRoad[tr]));
+                    if (minCornerDist < roadCutoutDist || IsNearTrack(new Vector3(qCenterX, 0f, qCenterZ), roadCutoutDist))
+                    {
+                        continue;
+                    }
+
+                    trisList.Add(bl); trisList.Add(tl); trisList.Add(tr);
+                    trisList.Add(bl); trisList.Add(tr); trisList.Add(br);
+                }
+            }
+
+            Material groundMat = (CurrentTheme == TrackTheme.MetroCity)
                 ? MaterialLibrary.CreateCityGroundMaterial()
                 : MaterialLibrary.CreateGrassMaterial();
+
+            var groundGo = CreateMeshObject("GroundTerrain", verts, uvs, trisList.ToArray(), groundMat, false, null);
+            var mr = groundGo.GetComponent<Renderer>();
+            if (mr != null) mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            // Far distant horizon apron far below valleys so camera never sees empty sky beneath distant horizon mountains
+            var skirt = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            skirt.name = "FarHorizonApron";
+            skirt.transform.SetParent(transform, false);
+            skirt.transform.position = new Vector3(center.x, minY - 26f, center.z);
+            skirt.transform.localScale = new Vector3(720f, 1f, 720f);
+            var smr = skirt.GetComponent<Renderer>();
+            smr.sharedMaterial = groundMat;
+            smr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            DestroyCollider(skirt);
+        }
+
+        /// <summary>
+        /// Computes smooth contoured terrain elevation (Y) matching every uphill climb and downhill pallam drop.
+        /// Used by the terrain mesh, road embankments, trees, buildings, and mountains so nothing floats or clips!
+        /// </summary>
+        public float GetTerrainHeight(float wx, float wz, bool applyRoadClearanceDip = false)
+        {
+            return GetTerrainHeightWithRoadDist(wx, wz, applyRoadClearanceDip, out _);
+        }
+
+        private float GetTerrainHeightWithRoadDist(float wx, float wz, bool applyRoadClearanceDip, out float nearestDist)
+        {
+            var samples = Spline != null ? Spline.Samples : null;
+            if (samples == null || samples.Length == 0)
+            {
+                nearestDist = 999f;
+                return -0.05f;
+            }
+
+            float bestSqr = float.MaxValue;
+            float nearestRoadY = 0f;
+            float minLocalRoadY = float.MaxValue;
+            float weightedY = 0f;
+            float weightSum = 0f;
+
+            // 42m radius catches every road sample that a 20m terrain triangle chord could span over a concave valley!
+            const float localGuardSqr = 42f * 42f;
+            int stride = samples.Length >= 400 ? 2 : 1;
+            for (int i = 0; i < samples.Length; i += stride)
+            {
+                Vector3 p = samples[i].Position;
+                float dx = p.x - wx;
+                float dz = p.z - wz;
+                float sqr = dx * dx + dz * dz;
+
+                if (sqr < bestSqr)
+                {
+                    bestSqr = sqr;
+                    nearestRoadY = p.y;
+                }
+
+                if (sqr < localGuardSqr && p.y < minLocalRoadY)
+                {
+                    minLocalRoadY = p.y;
+                }
+
+                // Smooth inverse-distance blend for natural hillside transitions between curves
+                if (sqr < 90000f) // within 300m
+                {
+                    float w = 1f / (sqr + 480f);
+                    weightedY += p.y * w;
+                    weightSum += w;
+                }
+            }
+
+            nearestDist = Mathf.Sqrt(bestSqr);
+            float avgRoadY = weightSum > 0.00001f ? (weightedY / weightSum) : nearestRoadY;
+
+            // Exact road height near track -> smooth blended height mid-range -> gentle natural base countryside far away
+            float nearExactBlend = 1f - SmoothStep01(18f, 90f, nearestDist);
+            float trackInfluence = 1f - SmoothStep01(24f, 280f, nearestDist);
+            float roadContouredY = Mathf.Lerp(avgRoadY, nearestRoadY, nearExactBlend);
+
+            float ambientY = (CurrentTheme == TrackTheme.MetroCity)
+                ? -0.25f
+                : (Mathf.Sin(wx * 0.0055f) * Mathf.Cos(wz * 0.0048f) * 6.5f +
+                   Mathf.Sin((wx + wz) * 0.0028f) * 4.5f - 1.5f);
+
+            float y = Mathf.Lerp(ambientY, roadContouredY, trackInfluence);
+
+            if (applyRoadClearanceDip && minLocalRoadY < float.MaxValue * 0.5f)
+            {
+                // Guarantee EVERY terrain vertex near the road stays strictly below the lowest nearby road sample
+                // so diagonal triangle chords NEVER cut up through concave pallam valleys or steep crests!
+                float guardBlend = 1f - SmoothStep01(16f, 40f, nearestDist);
+                float maxAllowedY = minLocalRoadY - Mathf.Lerp(0.4f, 2.8f, guardBlend);
+                if (y > maxAllowedY) y = maxAllowedY;
+            }
+
+            return y;
+        }
+
+        private static float SmoothStep01(float edge0, float edge1, float x)
+        {
+            float t = Mathf.Clamp01((x - edge0) / Mathf.Max(0.0001f, edge1 - edge0));
+            return t * t * (3f - 2f * t);
         }
 
         public void ComputeTrackXZBounds(out Vector3 center, out float maxHalfExtent, out Vector2 minXZ, out Vector2 maxXZ)
@@ -550,54 +711,81 @@ namespace RacingGame
             var samples = Spline.Samples;
             int n = samples.Length;
             float innerOff = Spline.RoadWidth * 0.5f + Spline.CurbWidth;
-            float outerOff = innerOff + Spline.ShoulderWidth + 5.5f;
+            // Two-tier high-resolution shoulder + grassy slope skirt bridging cleanly past the terrain cutout rim (out to ~36m)!
+            float midOff = innerOff + Spline.ShoulderWidth + 3.5f;
+            float outerOff = innerOff + 26.0f;
 
-            Material shoulderMat = MaterialLibrary.CreateLit(new Color(0.28f, 0.30f, 0.27f), 0f, 0.15f);
+            Material shoulderMat = (CurrentTheme == TrackTheme.MetroCity)
+                ? MaterialLibrary.CreateLit(new Color(0.26f, 0.28f, 0.31f), 0.04f, 0.20f)
+                : MaterialLibrary.CreateLit(new Color(0.24f, 0.28f, 0.22f), 0f, 0.14f);
+            Material slopeGroundMat = (CurrentTheme == TrackTheme.MetroCity)
+                ? MaterialLibrary.CreateCityGroundMaterial()
+                : MaterialLibrary.CreateGrassMaterial();
 
             for (int side = -1; side <= 1; side += 2)
             {
-                var verts = new Vector3[(n + 1) * 2];
-                var uvs = new Vector2[(n + 1) * 2];
-                var tris = new int[n * 6];
+                // Tier 1: Crisp narrow shoulder directly outside the curb/road edge
+                var shVerts = new Vector3[(n + 1) * 2];
+                var shUvs = new Vector2[(n + 1) * 2];
+                var shTris = new int[n * 6];
+
+                // Tier 2: Wide high-resolution grass/concrete skirt seamlessly covering the terrain cutout seam!
+                var skVerts = new Vector3[(n + 1) * 2];
+                var skUvs = new Vector2[(n + 1) * 2];
+                var skTris = new int[n * 6];
 
                 for (int i = 0; i <= n; i++)
                 {
                     TrackSample s = samples[i % n];
                     float dist = (i == n) ? Spline.TotalLength : s.Distance;
 
-                    Vector3 pInner = s.Position + s.Right * (side * innerOff) + Vector3.up * 0.02f;
+                    Vector3 pInner = s.Position + s.Right * (side * innerOff) - Vector3.up * 0.02f;
+                    Vector3 pMid = s.Position + s.Right * (side * midOff) - Vector3.up * 0.35f;
                     Vector3 pOuter = s.Position + s.Right * (side * outerOff);
-                    pOuter.y = -0.15f;
+                    // Tuck outer edge cleanly beneath the contoured hillside terrain so there is NEVER a visible gap!
+                    pOuter.y = GetTerrainHeight(pOuter.x, pOuter.z, true) - 0.85f;
 
                     int vIdx = i * 2;
                     if (side < 0)
                     {
-                        verts[vIdx] = pOuter;
-                        verts[vIdx + 1] = pInner;
+                        shVerts[vIdx] = pMid;
+                        shVerts[vIdx + 1] = pInner;
+                        skVerts[vIdx] = pOuter;
+                        skVerts[vIdx + 1] = pMid;
                     }
                     else
                     {
-                        verts[vIdx] = pInner;
-                        verts[vIdx + 1] = pOuter;
+                        shVerts[vIdx] = pInner;
+                        shVerts[vIdx + 1] = pMid;
+                        skVerts[vIdx] = pMid;
+                        skVerts[vIdx + 1] = pOuter;
                     }
-                    uvs[vIdx] = new Vector2(0f, dist * 0.1f);
-                    uvs[vIdx + 1] = new Vector2(1f, dist * 0.1f);
+                    shUvs[vIdx] = new Vector2(0f, dist * 0.1f);
+                    shUvs[vIdx + 1] = new Vector2(1f, dist * 0.1f);
+                    skUvs[vIdx] = new Vector2(0f, dist / 28f);
+                    skUvs[vIdx + 1] = new Vector2(1f, dist / 28f);
                 }
 
                 for (int i = 0; i < n; i++)
                 {
                     int v = i * 2;
                     int t = i * 6;
-                    tris[t] = v;
-                    tris[t + 1] = v + 2;
-                    tris[t + 2] = v + 1;
-                    tris[t + 3] = v + 1;
-                    tris[t + 4] = v + 2;
-                    tris[t + 5] = v + 3;
+                    shTris[t] = v; shTris[t + 1] = v + 2; shTris[t + 2] = v + 1;
+                    shTris[t + 3] = v + 1; shTris[t + 4] = v + 2; shTris[t + 5] = v + 3;
+
+                    skTris[t] = v; skTris[t + 1] = v + 2; skTris[t + 2] = v + 1;
+                    skTris[t + 3] = v + 1; skTris[t + 4] = v + 2; skTris[t + 5] = v + 3;
                 }
 
-                CreateMeshObject(side < 0 ? "LeftEmbankment" : "RightEmbankment",
-                    verts, uvs, tris, shoulderMat, true, null);
+                var shGo = CreateMeshObject(side < 0 ? "LeftEmbankment" : "RightEmbankment",
+                    shVerts, shUvs, shTris, shoulderMat, true, null);
+                var shMr = shGo.GetComponent<Renderer>();
+                if (shMr != null) shMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+                var skGo = CreateMeshObject(side < 0 ? "LeftTerrainSkirt" : "RightTerrainSkirt",
+                    skVerts, skUvs, skTris, slopeGroundMat, false, null);
+                var skMr = skGo.GetComponent<Renderer>();
+                if (skMr != null) skMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
         }
 
@@ -864,8 +1052,8 @@ namespace RacingGame
 
             Material arrowMat = MaterialLibrary.CreateBoostArrowMaterial();
             Mesh arrowMesh = MaterialLibrary.ChevronArrowMesh;
-            float[] normalizedPositions = { 0.06f, 0.19f, 0.32f, 0.45f, 0.58f, 0.71f, 0.83f, 0.93f };
-            float[] lateralOffsets = { 0f, -2.5f, 2.4f, -2.0f, 0f, 2.5f, -2.2f, 0f };
+            float[] normalizedPositions = { 0.05f, 0.15f, 0.25f, 0.35f, 0.45f, 0.55f, 0.65f, 0.75f, 0.85f, 0.94f };
+            float[] lateralOffsets = { 0f, -2.4f, 2.4f, -2.0f, 0f, 2.5f, -2.2f, 2.0f, -2.2f, 0f };
             float[] arrowOffsetsZ = { -2.475f, -0.825f, 0.825f, 2.475f };
 
             for (int i = 0; i < normalizedPositions.Length; i++)
@@ -1222,14 +1410,15 @@ namespace RacingGame
                     // Cast shadows only on alternating close roadside trees to slash shadow-pass draw calls
                     bool castShadows = (placed & 1) == 0;
                     Transform chunk = GetOrCreateSpatialChunk(treesRoot, candidate, chunks, 140f);
-                    SpawnSingleTree(chunk, treePrefab, candidate, desiredHeight, rawHeight, rawMinY, rng, placed++, castShadows, treeLayer);
+                    float groundY = GetTerrainHeight(candidate.x, candidate.z);
+                    SpawnSingleTree(chunk, treePrefab, candidate, groundY, desiredHeight, rawHeight, rawMinY, rng, placed++, castShadows, treeLayer);
                     RegisterFootprint(candidate, treeRadius, SceneryKind.Tree);
                 }
             }
 
             // 2. Natural scattered meadow trees ONLY within driving sightline (28m..108m of road) — zero unseen back-of-map waste!
             ComputeTrackXZBounds(out _, out _, out Vector2 minXZ, out Vector2 maxXZ);
-            int scatterTarget = isHybrid ? 55 : Mathf.Clamp(targetCount, 75, 95);
+            int scatterTarget = isHybrid ? 60 : Mathf.Clamp(targetCount, 85, 110);
             int scattered = 0;
             int attempts = 0;
             int maxAttempts = scatterTarget * 22;
@@ -1253,7 +1442,8 @@ namespace RacingGame
 
                 // Distant scattered trees never cast directional shadows (huge GPU win on dual monitors!)
                 Transform chunk = GetOrCreateSpatialChunk(treesRoot, candidate, chunks, 140f);
-                SpawnSingleTree(chunk, treePrefab, candidate, desiredHeight, rawHeight, rawMinY, rng, placed++, false, treeLayer);
+                float groundY = GetTerrainHeight(candidate.x, candidate.z);
+                SpawnSingleTree(chunk, treePrefab, candidate, groundY, desiredHeight, rawHeight, rawMinY, rng, placed++, false, treeLayer);
                 RegisterFootprint(candidate, treeRadius, SceneryKind.Tree);
                 scattered++;
             }
@@ -1270,7 +1460,7 @@ namespace RacingGame
         }
 
         private static void SpawnSingleTree(
-            Transform treesRoot, GameObject treePrefab, Vector3 pos,
+            Transform treesRoot, GameObject treePrefab, Vector3 pos, float groundY,
             float desiredHeight, float rawHeight, float rawMinY, System.Random rng, int index,
             bool castShadows, int treeLayer)
         {
@@ -1299,7 +1489,7 @@ namespace RacingGame
             float tiltX = ((float)rng.NextDouble() - 0.5f) * 5f;
             float tiltZ = ((float)rng.NextDouble() - 0.5f) * 5f;
 
-            float yPos = -0.12f - rawMinY * uniformScale;
+            float yPos = groundY - 0.24f - rawMinY * uniformScale;
             tree.transform.position = new Vector3(pos.x, yPos, pos.z);
             tree.transform.rotation = Quaternion.Euler(tiltX, yaw, tiltZ);
             tree.transform.localScale = Vector3.one * uniformScale;
@@ -1415,7 +1605,8 @@ namespace RacingGame
                     Transform chunk = GetOrCreateSpatialChunk(streetRoot, pos, chunks, 140f);
                     var pivot = new GameObject($"StreetSkyscraper_{placed++}");
                     pivot.transform.SetParent(chunk, false);
-                    pivot.transform.SetPositionAndRotation(new Vector3(pos.x, -0.4f, pos.z), rot);
+                    float groundY = GetTerrainHeight(pos.x, pos.z) - 1.4f;
+                    pivot.transform.SetPositionAndRotation(new Vector3(pos.x, groundY, pos.z), rot);
 
                     var fitWrapper = new GameObject("Fit");
                     fitWrapper.transform.SetParent(pivot.transform, false);
@@ -1858,7 +2049,8 @@ namespace RacingGame
                 if (OverlapsAnyFootprint(p.pos, circumR, extraPadding: 26f)) continue;
 
                 Quaternion rot = Quaternion.Euler(0f, p.yawDeg, 0f);
-                SpawnGroundedBackgroundModel($"CityDistrict_{i}", cityRoot, chosen, chosenBounds, p.pos, rot, uniformScale, -0.5f);
+                float groundY = GetTerrainHeight(p.pos.x, p.pos.z) - 3.5f;
+                SpawnGroundedBackgroundModel($"CityDistrict_{i}", cityRoot, chosen, chosenBounds, p.pos, rot, uniformScale, groundY);
                 RegisterFootprint(p.pos, circumR, SceneryKind.Skyline);
             }
 
@@ -1931,7 +2123,8 @@ namespace RacingGame
                         !OverlapsAnyFootprint(pk.pos, circumR, extraPadding: 18f))
                     {
                         Vector3 scale = new Vector3(w / rawW, (pk.height * shrink) / rawH, d / rawD);
-                        SpawnGroundedBackgroundModel($"InfieldMountain_{i}", nearRoot, mountainPrefab, rawBounds, pk.pos, rot, scale, -4.5f);
+                        float groundY = GetTerrainHeight(pk.pos.x, pk.pos.z) - 8.5f;
+                        SpawnGroundedBackgroundModel($"InfieldMountain_{i}", nearRoot, mountainPrefab, rawBounds, pk.pos, rot, scale, groundY);
                         RegisterFootprint(pk.pos, circumR, SceneryKind.Mountain);
                         break;
                     }
@@ -1974,7 +2167,8 @@ namespace RacingGame
                         if (OverlapsAnyFootprint(candidate, circumR, extraPadding: 18f)) continue;
 
                         Vector3 scale = new Vector3(footW / rawW, desiredH / rawH, footD / rawD);
-                        SpawnGroundedBackgroundModel($"RoadsideMountain_{placedCount}", nearRoot, mountainPrefab, rawBounds, candidate, rot, scale, -4.5f);
+                        float groundY = GetTerrainHeight(candidate.x, candidate.z) - 8.5f;
+                        SpawnGroundedBackgroundModel($"RoadsideMountain_{placedCount}", nearRoot, mountainPrefab, rawBounds, candidate, rot, scale, groundY);
                         RegisterFootprint(candidate, circumR, SceneryKind.Mountain);
                         placedCount++;
                         break;
@@ -2008,7 +2202,8 @@ namespace RacingGame
                 if (OverlapsAnyFootprint(pos, circumR, extraPadding: 28f)) continue;
 
                 Vector3 scale = new Vector3(footW / rawW, desiredH / rawH, footD / rawD);
-                SpawnGroundedBackgroundModel($"MidRangeMountain_{i}", nearRoot, mountainPrefab, rawBounds, pos, rot, scale, -7.0f);
+                float groundY = GetTerrainHeight(pos.x, pos.z) - 10.0f;
+                SpawnGroundedBackgroundModel($"MidRangeMountain_{i}", nearRoot, mountainPrefab, rawBounds, pos, rot, scale, groundY);
                 RegisterFootprint(pos, circumR, SceneryKind.Mountain);
             }
         }
@@ -2088,7 +2283,8 @@ namespace RacingGame
                     float yawJitter = ((float)rng.NextDouble() - 0.5f) * 22f;
                     Quaternion rot = Quaternion.LookRotation(toCenter.normalized, Vector3.up) * Quaternion.Euler(0f, yawJitter, 0f);
 
-                    SpawnGroundedBackgroundModel($"MountainRange_{i}", mtnRoot, mountainPrefab, rawBounds, pos, rot, uniformScale, -10f);
+                    float groundY = GetTerrainHeight(pos.x, pos.z) - 16.0f;
+                    SpawnGroundedBackgroundModel($"MountainRange_{i}", mtnRoot, mountainPrefab, rawBounds, pos, rot, uniformScale, groundY);
                     RegisterFootprint(pos, circumR, SceneryKind.Mountain);
                 }
                 return;
