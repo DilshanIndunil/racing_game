@@ -59,7 +59,7 @@ namespace RacingGame
                     if (mat == null || seen.Contains(mat)) continue;
                     string n = mat.name.Trim().ToLowerInvariant();
                     bool isGlass = (n.Contains("glass") || n.Contains("window") || n == "win")
-                                   && !n.Contains("surr") && !n.Contains("frame") && !n.Contains("red_glass");
+                                   && !n.Contains("surr") && !n.Contains("frame") && !n.Contains("red_glass") && !n.Contains("light");
                     if (!isGlass) continue;
 
                     seen.Add(mat);
@@ -276,7 +276,37 @@ namespace RacingGame
             // Driver-side instrument cluster hood directly behind the steering wheel
             Vector3 clusterCenter = new Vector3(driverX, wheelCenter.y + 0.075f, wheelCenter.z + 0.17f);
 
-            if (catalogId == 3)
+            if (catalogId == 4)
+            {
+                // ==================== McLaren 720S Spider: Pure Carbon Supercar Wheel + Papaya Stripe & Folding Display ====================
+                Material papayaOrange = MaterialLibrary.CreateLit(new Color(1.00f, 0.42f, 0.05f), 0.30f, 0.80f);
+                BuildWheelRim(wheelPivot, radius: 0.156f, thickness: 0.020f, flatBottom: true,
+                    rimMat: alcantaraMat, topStripeMat: papayaOrange, segments: 26);
+
+                // Minimalist sculptural McLaren carbon 3-spoke layout (zero buttons on spokes — pure driver focus!)
+                CreatePart(PrimitiveType.Cube, "McSpokeL", wheelPivot,
+                    new Vector3(-0.082f, 0.002f, 0.005f), new Vector3(0f, 0f, -10f), new Vector3(0.132f, 0.026f, 0.014f), carbonMat);
+                CreatePart(PrimitiveType.Cube, "McSpokeR", wheelPivot,
+                    new Vector3(0.082f, 0.002f, 0.005f), new Vector3(0f, 0f, 10f), new Vector3(0.132f, 0.026f, 0.014f), carbonMat);
+                CreatePart(PrimitiveType.Cube, "McSpokeBot", wheelPivot,
+                    new Vector3(0f, -0.082f, 0.006f), Vector3.zero, new Vector3(0.032f, 0.120f, 0.014f), carbonMat);
+
+                // Signature brushed titanium rocker shift paddles
+                CreatePart(PrimitiveType.Cube, "McPaddleL", wheelPivot,
+                    new Vector3(-0.104f, 0.028f, 0.032f), new Vector3(0f, 12f, 8f), new Vector3(0.044f, 0.118f, 0.007f), brushedMetal);
+                CreatePart(PrimitiveType.Cube, "McPaddleR", wheelPivot,
+                    new Vector3(0.104f, 0.028f, 0.032f), new Vector3(0f, -12f, -8f), new Vector3(0.044f, 0.118f, 0.007f), brushedMetal);
+
+                // Compact carbon hub + iconic McLaren papaya speedmark boomerang
+                CreatePart(PrimitiveType.Cylinder, "McCenterHub", wheelPivot,
+                    new Vector3(0f, -0.004f, 0.008f), new Vector3(90f, 0f, 0f), new Vector3(0.105f, 0.024f, 0.095f), leatherDark);
+                CreatePart(PrimitiveType.Cube, "McSpeedmark", wheelPivot,
+                    new Vector3(0f, 0.002f, -0.018f), new Vector3(0f, 0f, 16f), new Vector3(0.046f, 0.010f, 0.005f), papayaOrange);
+
+                // McLaren Folding Driver Display slim carbon telemetry bar + live 10-LED shift strip
+                BuildDigitalCluster(rigRoot.transform, clusterCenter, carbonMat, leatherDark, catalogId, out refs.CockpitRpmLedMaterials);
+            }
+            else if (catalogId == 3)
             {
                 // ==================== BMW E34 STANCE: Classic 1990s M-Tech II Wheel + Amber Analog Dials ====================
                 BuildWheelRim(wheelPivot, radius: 0.168f, thickness: 0.017f, flatBottom: false,

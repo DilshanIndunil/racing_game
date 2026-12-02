@@ -13,9 +13,18 @@ MonoBehaviour:
   m_Name: TrackScenery_Mountain
   m_EditorClassIdentifier: Assembly-CSharp::RacingGame.TrackSceneryConfig
   TreeModelPrefab: {fileID: 919132149155446097, guid: 6de292f4ab7ed2a44a946d76f910cdc3, type: 3}
+  ConiferTreePrefab: {fileID: -6689036041284674117, guid: 65e8176a318e76445a053254ecdad1de, type: 3}
   TreeCount: 115
   MinTreeHeight: 9
   MaxTreeHeight: 15.5
+  TrackBridgePrefab: {fileID: -6689036041284674117, guid: 37485ea6b280eb44cbad52e6b3ca6dce, type: 3}
+  HilltopCastlePrefab: {fileID: -6689036041284674117, guid: 3c6e6080a8d0bb54ea3f79797a1e343e, type: 3}
+  RocksAndStonesPackPrefab: {fileID: -6689036041284674117, guid: b4aab2b7c1f00e84584496646fc6189e, type: 3}
+  RocksCliffsPackPrefab: {fileID: -6689036041284674117, guid: 7e9087119c8b26c4eb19960434d3476f, type: 3}
+  StylizedRockPrefab: {fileID: -6689036041284674117, guid: 1026d87bc82b67c4581f320c4ddf0441, type: 3}
+  GrassPackPrefab: {fileID: -6689036041284674117, guid: ef2eda9316afeb946abc089702ce2db5, type: 3}
+  SnowdropPackPrefab: {fileID: -6689036041284674117, guid: c85c7fc453287ee4e94f15ef1224f930, type: 3}
+  RoadSignsPackPrefab: {fileID: -6689036041284674117, guid: 722cd984d2aa659438f8441601df4449, type: 3}
   MountainRangePrefab: {fileID: -6689036041284674117, guid: 8916216426861334799354547acb4790, type: 3}
   NewYorkBuildingsPrefab: {fileID: 0}
   LowPolyBuildingsPrefab: {fileID: 0}

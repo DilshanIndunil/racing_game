@@ -99,6 +99,12 @@ namespace RacingGame
             if (scenery == null) return;
 
             RegisterChildrenOrSelf(scenery.Find("TrackLamps"), 270f, 10f);
+            RegisterChildrenOrSelf(scenery.Find("TrackBridge"), 900f, 24f);
+            RegisterChildrenOrSelf(scenery.Find("MountainSigns"), 240f, 8f);
+            RegisterChildrenOrSelf(scenery.Find("RoadsideFoliage"), 155f, 8f);
+            RegisterChildrenOrSelf(scenery.Find("MountainRocks"), 460f, 14f);
+            RegisterChildrenOrSelf(scenery.Find("MountainCliffs"), 880f, 24f);
+            RegisterChildrenOrSelf(scenery.Find("HilltopCastle"), 1250f, 30f);
             RegisterChildrenOrSelf(scenery.Find("Trees"), 380f, 12f);
             RegisterChildrenOrSelf(scenery.Find("RoadsideCityBuildings"), 560f, 16f);
             RegisterChildrenOrSelf(scenery.Find("TracksideAudience"), 260f, 14f);

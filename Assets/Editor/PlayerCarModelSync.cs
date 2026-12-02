@@ -15,11 +15,12 @@ namespace RacingGame.Editor
         private const string PlayerModelPath = "Assets/Models/Cars/BMW_M4CSL/bmwm8CarSave001.fbx";
         private const string ConfigAssetPath = "Assets/Resources/PlayerCarModelConfig.asset";
 
-        private static readonly (string name, string path, Color color)[] DefaultRivals =
+        private static readonly (string name, string path, Color color, bool animateWheels, bool enhanceMaterials)[] DefaultRivals =
         {
-            ("M4 GT3 EVO", "Assets/Models/Cars/BMW_M4_GT3_EVO/BMW_M4_GT3_EVO.fbx",     new Color(0.04f, 0.72f, 0.68f)),
-            ("M2 ZACOE",   "Assets/Models/Cars/BMW_M2_G87_ZACOE/BMW_M2_G87_ZACOE.fbx", new Color(0.62f, 0.24f, 0.96f)),
-            ("E34 STANCE", "Assets/Models/Cars/BMW_E34_Stance/BMW_E34_Stance.fbx",     new Color(0.95f, 0.76f, 0.16f)),
+            ("M4 GT3 EVO",  "Assets/Models/Cars/BMW_M4_GT3_EVO/BMW_M4_GT3_EVO.fbx",              new Color(0.04f, 0.72f, 0.68f), true,  true),
+            ("M2 ZACOE",    "Assets/Models/Cars/BMW_M2_G87_ZACOE/BMW_M2_G87_ZACOE.fbx",          new Color(0.62f, 0.24f, 0.96f), true,  true),
+            ("E34 STANCE",  "Assets/Models/Cars/BMW_E34_Stance/BMW_E34_Stance.fbx",              new Color(0.95f, 0.76f, 0.16f), true,  true),
+            ("720S SPIDER", "Assets/Models/Cars/McLaren_720S_Spider/mclaren_720s_spider.glb",    new Color(1.00f, 0.44f, 0.08f), false, false),
         };
 
         static PlayerCarModelSync()
@@ -95,17 +96,24 @@ namespace RacingGame.Editor
                 var entry = config.RivalCars[i];
                 if (entry.CarModelPrefab == null)
                 {
-                    var rivalFbx = AssetDatabase.LoadAssetAtPath<GameObject>(DefaultRivals[i].path);
-                    if (rivalFbx != null)
+                    var rivalModel = AssetDatabase.LoadAssetAtPath<GameObject>(DefaultRivals[i].path);
+                    if (rivalModel != null)
                     {
                         entry.RacerName = DefaultRivals[i].name;
-                        entry.CarModelPrefab = rivalFbx;
+                        entry.CarModelPrefab = rivalModel;
                         entry.MinimapColor = DefaultRivals[i].color;
                         entry.TargetLength = 4.55f;
-                        entry.AnimateDetectedWheels = true;
-                        entry.EnhanceImportedMaterials = true;
+                        entry.AnimateDetectedWheels = DefaultRivals[i].animateWheels;
+                        entry.EnhanceImportedMaterials = DefaultRivals[i].enhanceMaterials;
                         dirty = true;
                     }
+                }
+                else if (DefaultRivals[i].enhanceMaterials == false && entry.EnhanceImportedMaterials)
+                {
+                    // Never alter original provided colors on newly provided models!
+                    entry.EnhanceImportedMaterials = false;
+                    entry.AnimateDetectedWheels = DefaultRivals[i].animateWheels;
+                    dirty = true;
                 }
             }
 

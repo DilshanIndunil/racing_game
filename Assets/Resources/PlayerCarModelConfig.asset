@@ -44,3 +44,11 @@ MonoBehaviour:
     VerticalOffset: 0
     AnimateDetectedWheels: 1
     EnhanceImportedMaterials: 1
+  - RacerName: 720S SPIDER
+    CarModelPrefab: {fileID: -6689036041284674117, guid: f0987b0434299bd46b69b5f7c0c7e67c, type: 3}
+    MinimapColor: {r: 1, g: 0.44, b: 0.08, a: 1}
+    TargetLength: 4.55
+    ExtraYawOffset: 0
+    VerticalOffset: 0
+    AnimateDetectedWheels: 0
+    EnhanceImportedMaterials: 0

@@ -14,6 +14,8 @@ namespace RacingGame
         public string Tagline;
         public string FallbackFbxPath;
         public Color MinimapColor;
+        public bool PreserveOriginalModelColors = false;
+        public bool AnimateDetectedWheelsDefault = true;
 
         // Real-world display specs
         public int Horsepower;
@@ -273,6 +275,56 @@ namespace RacingGame
                     StatAccel = 0.80f,
                     StatBraking = 0.74f,
                     StatHandling = 0.82f
+                },
+
+                // 4: McLaren 720S Spider — 720 HP Twin-Turbo V8 Supercar (Original Imported Colors Preserved!)
+                new CarPhysicsSpec
+                {
+                    CatalogId = 4,
+                    DisplayName = "720S SPIDER",
+                    FullTitle = "McLaren 720S Spider",
+                    Tagline = "720 HP twin-turbo V8, carbon Monocage II & scorching 341 km/h supercar aero",
+                    FallbackFbxPath = "Assets/Models/Cars/McLaren_720S_Spider/mclaren_720s_spider.glb",
+                    MinimapColor = new Color(1.00f, 0.44f, 0.08f),
+                    PreserveOriginalModelColors = true,
+                    AnimateDetectedWheelsDefault = false, // Imported GLB merges wheels by material — keep exact alignment!
+                    Horsepower = 720,
+                    MassKg = 1468f,
+                    PeakTorqueNm = 770f,
+                    IdleRpm = 1050f,
+                    RedlineRpm = 8500f,
+                    UpshiftRpm = 8200f,
+                    DownshiftRpm = 3700f,
+                    ShiftDurationSec = 0.055f,  // Lightning 7-speed SSG seamless shift!
+                    ThrottleResponse = 9.8f,
+                    TurboBoostFactor = 0.16f,
+                    GearRatios = new[] { 3.50f, 2.38f, 1.72f, 1.32f, 1.04f, 0.81f },
+                    FinalDriveRatio = 3.30f,
+                    WheelRadius = 0.34f,
+                    EnginePitchOffset = 1.14f,  // High-revving twin-turbo flat-plane V8 howl
+                    DragCoeff = 0.30f,          // Ultra-slippery teardrop supercar aero!
+                    FrontalArea = 2.08f,
+                    DownforceCoeff = 0.88f,     // Active rear airbrake & underbody ground-effect downforce
+                    TopSpeedKmh = 341f,
+                    MaxBrakeForceN = 31500f,    // Carbon-ceramic airbrake stopping power
+                    TireGripMu = 1.56f,
+                    CorneringStiffness = 12.2f,
+                    DriftGripScale = 0.30f,
+                    MaxSteerAngleDeg = 110f,
+                    HighSpeedSteerDrop = 0.56f,
+                    SuspensionStiffness = 1.45f,
+                    SuspensionTravel = 0.09f,
+                    FrontWeightBias = 0.42f,    // Mid-engine supercar rear traction launch!
+                    FrontAeroShare = 0.40f,
+                    CenterOfGravityHeight = 0.39f,
+                    FrontCamberDeg = -2.2f,
+                    RearCamberDeg = -2.0f,
+                    NitroPowerBoost = 1.40f,
+                    NitroDriftCharge = 18f,
+                    StatSpeed = 1.00f,
+                    StatAccel = 1.00f,
+                    StatBraking = 0.96f,
+                    StatHandling = 0.96f
                 }
             };
         }

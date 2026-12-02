@@ -11,6 +11,7 @@ namespace RacingGame
     {
         [Header("Trackside Trees")]
         public GameObject TreeModelPrefab;
+        public GameObject ConiferTreePrefab;
 
         [Tooltip("Number of trees scattered outside the racing circuit.")]
         public int TreeCount = 115;
@@ -20,6 +21,18 @@ namespace RacingGame
 
         [Tooltip("Maximum randomized tree height in meters.")]
         public float MaxTreeHeight = 15.5f;
+
+        [Header("Drive-Through Track Bridge & Mountain Landmarks")]
+        public GameObject TrackBridgePrefab;
+        public GameObject HilltopCastlePrefab;
+
+        [Header("Mountain Rocks, Cliffs, Roadside Grass & Signs")]
+        public GameObject RocksAndStonesPackPrefab;
+        public GameObject RocksCliffsPackPrefab;
+        public GameObject StylizedRockPrefab;
+        public GameObject GrassPackPrefab;
+        public GameObject SnowdropPackPrefab;
+        public GameObject RoadSignsPackPrefab;
 
         [Header("Background Mountains & City Skyline")]
         public GameObject MountainRangePrefab;

@@ -13,9 +13,18 @@ MonoBehaviour:
   m_Name: TrackScenery_City
   m_EditorClassIdentifier: Assembly-CSharp::RacingGame.TrackSceneryConfig
   TreeModelPrefab: {fileID: 0}
+  ConiferTreePrefab: {fileID: 0}
   TreeCount: 115
   MinTreeHeight: 9
   MaxTreeHeight: 15.5
+  TrackBridgePrefab: {fileID: 0}
+  HilltopCastlePrefab: {fileID: 0}
+  RocksAndStonesPackPrefab: {fileID: 0}
+  RocksCliffsPackPrefab: {fileID: 0}
+  StylizedRockPrefab: {fileID: 0}
+  GrassPackPrefab: {fileID: 0}
+  SnowdropPackPrefab: {fileID: 0}
+  RoadSignsPackPrefab: {fileID: -6689036041284674117, guid: 722cd984d2aa659438f8441601df4449, type: 3}
   MountainRangePrefab: {fileID: 0}
   NewYorkBuildingsPrefab: {fileID: -6689036041284674117, guid: 48197686d2f843248978c9d478ce42bf, type: 3}
   LowPolyBuildingsPrefab: {fileID: -6689036041284674117, guid: 56a599cb4c49d0f43b1b9afa3ca3952d, type: 3}

@@ -238,8 +238,8 @@ namespace RacingGame
                             entry.TargetLength > 1f ? entry.TargetLength : 4.55f,
                             entry.ExtraYawOffset,
                             entry.VerticalOffset,
-                            entry.AnimateDetectedWheels,
-                            entry.EnhanceImportedMaterials,
+                            spec.PreserveOriginalModelColors ? spec.AnimateDetectedWheelsDefault : entry.AnimateDetectedWheels,
+                            spec.PreserveOriginalModelColors ? false : entry.EnhanceImportedMaterials,
                             null,
                             enableRealtimeProbe,
                             spec.FrontCamberDeg,
@@ -257,7 +257,10 @@ namespace RacingGame
                 if (fallbackFbx != null)
                 {
                     return CustomCarModelBuilder.BuildFromPrefab(
-                        transform, fallbackFbx, isPlayer: enableRealtimeProbe,
+                        transform, fallbackFbx,
+                        animateWheels: spec.AnimateDetectedWheelsDefault,
+                        enhanceMaterials: !spec.PreserveOriginalModelColors,
+                        isPlayer: enableRealtimeProbe,
                         frontCamberDeg: spec.FrontCamberDeg, rearCamberDeg: spec.RearCamberDeg,
                         catalogId: spec.CatalogId, buildCockpit: buildCockpit);
                 }
@@ -1192,15 +1195,6 @@ namespace RacingGame
                 return;
 
             float impact = collision.relativeVelocity.magnitude;
-            if (impact > 4.5f && _visuals.CollisionSparks != null && collision.contactCount > 0)
-            {
-                var contact = collision.GetContact(0);
-                _visuals.CollisionSparks.transform.position = contact.point + contact.normal * 0.08f;
-                _visuals.CollisionSparks.transform.rotation = Quaternion.LookRotation(
-                    Vector3.Slerp(contact.normal, Vector3.up, 0.25f));
-                int sparkCount = Mathf.Clamp(Mathf.RoundToInt(impact * 1.4f), 10, 32);
-                _visuals.CollisionSparks.Emit(sparkCount);
-            }
             if (impact > 6f)
             {
                 OnCollisionImpact?.Invoke(Mathf.Clamp01((impact - 6f) / 35f));

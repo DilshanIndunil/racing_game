@@ -1391,6 +1391,12 @@ namespace RacingGame
             var sceneryRoot = new GameObject("Scenery");
             sceneryRoot.transform.SetParent(transform, false);
 
+            // Reserve drive-through bridge span FIRST on alpine tracks so no streetlamps, trees, or rocks clip into the bridge!
+            if (CurrentTheme == TrackTheme.MountainValley || CurrentTheme == TrackTheme.HybridCircuit)
+            {
+                BuildTrackBridge(sceneryRoot.transform);
+            }
+
             BuildTracksideLights(sceneryRoot.transform);
             bool builtRealisticAudience = BuildTracksideAudience(sceneryRoot.transform);
             if (!builtRealisticAudience)
@@ -1401,26 +1407,34 @@ namespace RacingGame
 
             if (CurrentTheme == TrackTheme.MountainValley)
             {
-                // TRACK 1: Place large alpine peaks FIRST -> outer horizon -> pine trees LAST in clean meadows!
+                // TRACK 1: Castle & peaks -> cliffs & rocks -> trees -> roadside grass/signs!
+                BuildHilltopCastle(sceneryRoot.transform);
                 BuildNearTrackMountains(sceneryRoot.transform);
                 BuildHorizonMountains(sceneryRoot.transform);
+                BuildMountainRocksAndCliffs(sceneryRoot.transform);
                 BuildTrees(sceneryRoot.transform);
+                BuildRoadsideFoliageAndFlowers(sceneryRoot.transform);
+                BuildRoadSignProps(sceneryRoot.transform);
             }
             else if (CurrentTheme == TrackTheme.MetroCity)
             {
-                // TRACK 2: Place clean non-overlapping roadside skyscrapers FIRST -> outer downtown skyline!
+                // TRACK 2: Place clean non-overlapping roadside skyscrapers FIRST -> outer downtown skyline -> road signs!
                 BuildRoadsideCityBuildings(sceneryRoot.transform);
                 BuildBackgroundCitySkyline(sceneryRoot.transform);
+                BuildRoadSignProps(sceneryRoot.transform);
             }
             else
             {
                 // TRACK 3 (Hybrid GP): Geographic two-zone layout (City North/Start vs Alpine South/East)
-                // Place large landmarks & buildings FIRST -> non-overlapping mountains -> horizon -> trees LAST!
+                // Place buildings FIRST -> alpine cliffs/rocks/mountains -> horizon -> trees & foliage LAST!
                 BuildRoadsideCityBuildings(sceneryRoot.transform);
                 BuildBackgroundCitySkyline(sceneryRoot.transform);
                 BuildNearTrackMountains(sceneryRoot.transform);
                 BuildHorizonMountains(sceneryRoot.transform);
+                BuildMountainRocksAndCliffs(sceneryRoot.transform);
                 BuildTrees(sceneryRoot.transform);
+                BuildRoadsideFoliageAndFlowers(sceneryRoot.transform);
+                BuildRoadSignProps(sceneryRoot.transform);
             }
         }
 
@@ -1478,6 +1492,7 @@ namespace RacingGame
                 TrackSample s = Spline.Samples[i];
                 float side = ((i / 20) % 2 == 0) ? 1f : -1f;
                 Vector3 polePos = s.Position + s.Right * (side * offset);
+                if (OverlapsAnyFootprint(polePos, 4.5f)) continue;
                 Transform chunk = GetOrCreateSpatialChunk(lampsRoot.transform, polePos, chunks, 140f);
 
                 var pole = new GameObject($"TrackLamp_{i}");
@@ -1613,14 +1628,39 @@ namespace RacingGame
             return null;
         }
 
+        private GameObject LoadConiferTreePrefab()
+        {
+            var cfg = _activeSceneryConfig;
+            if (cfg != null && cfg.ConiferTreePrefab != null)
+                return cfg.ConiferTreePrefab;
+
+#if UNITY_EDITOR
+            return UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Trees/conifer_tree_high-poly.glb");
+#else
+            return null;
+#endif
+        }
+
         private void BuildRealisticTrees(Transform treesRoot, GameObject treePrefab, int targetCount, float minHeight, float maxHeight)
         {
             EnableInstancingOnPrefab(treePrefab);
             Bounds rawBounds = MeasurePrefabBounds(treePrefab);
-
             float rawHeight = Mathf.Max(0.1f, rawBounds.size.y);
             float rawMinY = rawBounds.min.y;
             float rawHorizR = 0.5f * Mathf.Sqrt(rawBounds.size.x * rawBounds.size.x + rawBounds.size.z * rawBounds.size.z);
+
+            // Mix newly provided realistic alpine conifer trees cleanly alongside existing pines (original colors preserved!)
+            GameObject coniferPrefab = LoadConiferTreePrefab();
+            float confRawHeight = rawHeight, confRawMinY = rawMinY, confRawHorizR = rawHorizR;
+            if (coniferPrefab != null)
+            {
+                EnableInstancingOnPrefab(coniferPrefab);
+                Bounds cb = MeasurePrefabBounds(coniferPrefab);
+                confRawHeight = Mathf.Max(0.1f, cb.size.y);
+                confRawMinY = cb.min.y;
+                confRawHorizR = 0.5f * Mathf.Sqrt(cb.size.x * cb.size.x + cb.size.z * cb.size.z);
+            }
+
             int treeLayer = ResolveSceneryLayer("SceneryTrees", DefaultTreeLayer);
             bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
 
@@ -1628,7 +1668,7 @@ namespace RacingGame
             var chunks = new Dictionary<Vector2Int, Transform>();
             int placed = 0;
 
-            // 1. Clean pine tree avenue lining BOTH sides of the alpine road (strictly non-overlapping!)
+            // 1. Clean pine + conifer tree avenue lining BOTH sides of the alpine road (strictly non-overlapping!)
             float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.4f;
             float stepMeters = isHybrid ? 30f : 27f;
             for (float d = 0f; d < Spline.TotalLength; d += stepMeters)
@@ -1643,9 +1683,15 @@ namespace RacingGame
                     Vector3 candidate = s.Position + s.Right * (side * offset);
                     candidate.y = 0f;
 
+                    bool useConifer = coniferPrefab != null && (placed % 2 == 1);
+                    GameObject chosenPrefab = useConifer ? coniferPrefab : treePrefab;
+                    float rH = useConifer ? confRawHeight : rawHeight;
+                    float rMinY = useConifer ? confRawMinY : rawMinY;
+                    float rHoriz = useConifer ? confRawHorizR : rawHorizR;
+
                     float desiredHeight = Mathf.Lerp(minHeight, maxHeight, (float)rng.NextDouble());
-                    float uniformScale = desiredHeight / rawHeight;
-                    float treeRadius = Mathf.Clamp(rawHorizR * uniformScale * 0.85f, 4.2f, 8.5f);
+                    float uniformScale = desiredHeight / rH;
+                    float treeRadius = Mathf.Clamp(rHoriz * uniformScale * 0.85f, 4.2f, 8.5f);
 
                     if (IsInStartingGrandstandZone(candidate)) continue;
                     if (IsNearTrack(candidate, railOuter + treeRadius * 0.65f + 1.8f)) continue;
@@ -1655,7 +1701,7 @@ namespace RacingGame
                     bool castShadows = (placed & 1) == 0;
                     Transform chunk = GetOrCreateSpatialChunk(treesRoot, candidate, chunks, 140f);
                     float groundY = GetTerrainHeight(candidate.x, candidate.z);
-                    SpawnSingleTree(chunk, treePrefab, candidate, groundY, desiredHeight, rawHeight, rawMinY, rng, placed++, castShadows, treeLayer);
+                    SpawnSingleTree(chunk, chosenPrefab, candidate, groundY, desiredHeight, rH, rMinY, rng, placed++, castShadows, treeLayer, preserveOriginalColor: useConifer);
                     RegisterFootprint(candidate, treeRadius, SceneryKind.Tree);
                 }
             }
@@ -1674,9 +1720,15 @@ namespace RacingGame
                 float z = Mathf.Lerp(minXZ.y - 110f, maxXZ.y + 110f, (float)rng.NextDouble());
                 Vector3 candidate = new Vector3(x, 0f, z);
 
+                bool useConifer = coniferPrefab != null && (scattered % 2 == 0);
+                GameObject chosenPrefab = useConifer ? coniferPrefab : treePrefab;
+                float rH = useConifer ? confRawHeight : rawHeight;
+                float rMinY = useConifer ? confRawMinY : rawMinY;
+                float rHoriz = useConifer ? confRawHorizR : rawHorizR;
+
                 float desiredHeight = Mathf.Lerp(minHeight * 0.95f, maxHeight * 1.12f, (float)rng.NextDouble());
-                float uniformScale = desiredHeight / rawHeight;
-                float treeRadius = Mathf.Clamp(rawHorizR * uniformScale * 0.85f, 5.0f, 9.5f);
+                float uniformScale = desiredHeight / rH;
+                float treeRadius = Mathf.Clamp(rHoriz * uniformScale * 0.85f, 5.0f, 9.5f);
 
                 // Must be visible from the road (<= 108m away) and safely off the shoulder (>= 28m away)!
                 if (IsNearTrack(candidate, 28f)) continue;
@@ -1687,7 +1739,7 @@ namespace RacingGame
                 // Distant scattered trees never cast directional shadows (huge GPU win on dual monitors!)
                 Transform chunk = GetOrCreateSpatialChunk(treesRoot, candidate, chunks, 140f);
                 float groundY = GetTerrainHeight(candidate.x, candidate.z);
-                SpawnSingleTree(chunk, treePrefab, candidate, groundY, desiredHeight, rawHeight, rawMinY, rng, placed++, false, treeLayer);
+                SpawnSingleTree(chunk, chosenPrefab, candidate, groundY, desiredHeight, rH, rMinY, rng, placed++, false, treeLayer, preserveOriginalColor: useConifer);
                 RegisterFootprint(candidate, treeRadius, SceneryKind.Tree);
                 scattered++;
             }
@@ -1706,11 +1758,16 @@ namespace RacingGame
         private static void SpawnSingleTree(
             Transform treesRoot, GameObject treePrefab, Vector3 pos, float groundY,
             float desiredHeight, float rawHeight, float rawMinY, System.Random rng, int index,
-            bool castShadows, int treeLayer)
+            bool castShadows, int treeLayer, bool preserveOriginalColor = false)
         {
             float uniformScale = desiredHeight / rawHeight;
-            var tree = Instantiate(treePrefab, treesRoot);
-            tree.name = $"Tree_{index}";
+
+            // Wrap prefab inside a clean pivot so glTFast's native Sketchfab_model -90 deg X rotation & scale stay 100% intact!
+            var pivot = new GameObject($"Tree_{index}");
+            pivot.transform.SetParent(treesRoot, false);
+
+            var tree = Instantiate(treePrefab, pivot.transform, false);
+            tree.transform.localPosition = new Vector3(0f, -rawMinY, 0f);
 
             foreach (var col in tree.GetComponentsInChildren<Collider>(true))
             {
@@ -1720,41 +1777,807 @@ namespace RacingGame
             {
                 if (Application.isPlaying) Destroy(anim); else DestroyImmediate(anim);
             }
-            // Subtle per-tree foliage color & aspect variation via MaterialPropertyBlock (preserves GPU Instancing!)
-            var mpb = new MaterialPropertyBlock();
-            float shade = Mathf.Lerp(0.76f, 1.14f, (float)rng.NextDouble());
-            float warmth = ((float)rng.NextDouble() - 0.5f) * 0.14f;
-            Color leafTint = new Color(
-                Mathf.Clamp01(shade + warmth * 0.8f),
-                Mathf.Clamp01(shade + 0.04f - Mathf.Abs(warmth) * 0.25f),
-                Mathf.Clamp01(shade * 0.88f - warmth * 0.5f),
-                1f);
-            mpb.SetColor("_BaseColor", leafTint);
-            mpb.SetColor("_Color", leafTint);
+
+            // Keep 100% original provided colors on newly added conifers; subtle tint only on legacy Tree.fbx
+            MaterialPropertyBlock mpb = null;
+            if (!preserveOriginalColor)
+            {
+                mpb = new MaterialPropertyBlock();
+                float shade = Mathf.Lerp(0.76f, 1.14f, (float)rng.NextDouble());
+                float warmth = ((float)rng.NextDouble() - 0.5f) * 0.14f;
+                Color leafTint = new Color(
+                    Mathf.Clamp01(shade + warmth * 0.8f),
+                    Mathf.Clamp01(shade + 0.04f - Mathf.Abs(warmth) * 0.25f),
+                    Mathf.Clamp01(shade * 0.88f - warmth * 0.5f),
+                    1f);
+                mpb.SetColor("_BaseColor", leafTint);
+                mpb.SetColor("_Color", leafTint);
+            }
 
             foreach (var r in tree.GetComponentsInChildren<Renderer>(true))
             {
                 r.shadowCastingMode = castShadows
                     ? UnityEngine.Rendering.ShadowCastingMode.On
                     : UnityEngine.Rendering.ShadowCastingMode.Off;
-                r.receiveShadows = castShadows;
-                var sm = r.sharedMaterial;
-                if (sm != null && (sm.name.ToLowerInvariant().Contains("leav") || sm.name.ToLowerInvariant().Contains("foliage")))
+                // Keep alpha-blended conifer foliage free of dark self-shadow artifacts so original emerald pine green stays crisp!
+                r.receiveShadows = preserveOriginalColor ? false : castShadows;
+                if (mpb != null)
                 {
-                    r.SetPropertyBlock(mpb);
+                    var sm = r.sharedMaterial;
+                    if (sm != null && (sm.name.ToLowerInvariant().Contains("leav") || sm.name.ToLowerInvariant().Contains("foliage")))
+                    {
+                        r.SetPropertyBlock(mpb);
+                    }
                 }
             }
-            SetLayerRecursively(tree, treeLayer);
+            SetLayerRecursively(pivot, treeLayer);
 
             float yaw = (float)rng.NextDouble() * 360f;
-            float tiltX = ((float)rng.NextDouble() - 0.5f) * 5f;
-            float tiltZ = ((float)rng.NextDouble() - 0.5f) * 5f;
-            float widthJitter = Mathf.Lerp(0.88f, 1.14f, (float)rng.NextDouble());
+            float tiltX = ((float)rng.NextDouble() - 0.5f) * 4f;
+            float tiltZ = ((float)rng.NextDouble() - 0.5f) * 4f;
+            float widthJitter = Mathf.Lerp(0.90f, 1.12f, (float)rng.NextDouble());
 
-            float yPos = groundY - 0.24f - rawMinY * uniformScale;
-            tree.transform.position = new Vector3(pos.x, yPos, pos.z);
-            tree.transform.rotation = Quaternion.Euler(tiltX, yaw, tiltZ);
-            tree.transform.localScale = new Vector3(uniformScale * widthJitter, uniformScale, uniformScale * widthJitter);
+            float yPos = groundY - 0.45f;
+            pivot.transform.position = new Vector3(pos.x, yPos, pos.z);
+            pivot.transform.rotation = Quaternion.Euler(tiltX, yaw, tiltZ);
+            pivot.transform.localScale = new Vector3(uniformScale * widthJitter, uniformScale, uniformScale * widthJitter);
+        }
+
+        // ==================== DRIVE-THROUGH TRACK BRIDGE & NEW MOUNTAIN SCENERY ====================
+
+        /// <summary>
+        /// Places the provided Jaaninoja Arch Bridge directly ON the straightest alpine valley section so
+        /// all racing cars drive cleanly THROUGH the bridge arch (inner truss gap = 23.5m > 21.2m road+curbs,
+        /// overhead arch = +8.6m clearance, deck flush beneath smooth road collider, original colors untouched!).
+        /// </summary>
+        private void BuildTrackBridge(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject bridgePrefab = cfg != null ? cfg.TrackBridgePrefab : null;
+#if UNITY_EDITOR
+            if (bridgePrefab == null)
+                bridgePrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Bridge/jaaninoja_bridge_in_turku_kurala_finland.glb");
+#endif
+            if (bridgePrefab == null) return;
+            EnableInstancingOnPrefab(bridgePrefab);
+
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+            int n = Spline.SampleCount;
+            int bestIdx = -1;
+            float bestScore = float.MaxValue;
+
+            // Search for the straightest & most evenly graded ~72m span away from the start/finish grandstands
+            for (int i = 0; i < n; i++)
+            {
+                float t = Spline.Samples[i].NormalizedT;
+                if (t < 0.14f || t > 0.86f) continue;
+                if (isHybrid && IsHybridCitySector(t)) continue;
+
+                float curvSum = 0f;
+                float pitchVar = 0f;
+                float midSlope = Spline.Samples[i].Forward.y;
+                for (int k = -9; k <= 9; k++)
+                {
+                    var s = Spline.Samples[(i + k + n) % n];
+                    curvSum += Mathf.Abs(s.Curvature);
+                    pitchVar += Mathf.Abs(s.Forward.y - midSlope);
+                }
+
+                // Prefer moderate/flat grade so bridge ends align seamlessly with the road deck
+                float score = curvSum * 120f + pitchVar * 16f + Mathf.Abs(midSlope) * 6f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return;
+
+            float centerDist = Spline.Samples[bestIdx].Distance;
+            TrackSample centerS = Spline.GetSampleAtDistance(centerDist);
+            TrackSample entryS = Spline.GetSampleAtDistance(centerDist - 36f);
+            TrackSample exitS = Spline.GetSampleAtDistance(centerDist + 36f);
+
+            Vector3 bridgeFwd = (exitS.Position - entryS.Position).normalized;
+            Vector3 bridgeRight = Vector3.Cross(Vector3.up, bridgeFwd).normalized;
+            Vector3 bridgeUp = Vector3.Cross(bridgeFwd, bridgeRight).normalized;
+
+            // Measured Jaaninoja Bridge GLB geometry (604k verts WITH Sketchfab_model -90 deg X rotation preserved!):
+            // - Natural structure aspect ratio: width 2.45m (inner clear 1.20m), arch height 1.59m above deck, length 6.97m
+            // - Deck = local Y 1.19..1.31m (exit tuft peak 1.516m at Z=+3..+4), Side railing peak = 1.659m, Arch beam = 2.694..2.843m
+            // - Proportional scaling (19.2 x 8.8 x 10.6) keeps chunky natural A-frame trusses & sturdy railings (not squashed flat!)
+            const float deckClearY = 1.52f; // Clears even the 1.516m exit tuft so asphalt road stays 100% smooth & clean!
+            const float scaleX = 19.2f;     // Inner railing clearance = 23.04m (+/-11.52m outside +/-10.6m road+curbs!)
+            const float scaleY = 8.8f;      // Sturdy +1.08m side timber railings & bold +10.2m overhead crossbeam!
+            const float scaleZ = 10.6f;     // ~74m dramatic proportional drive-through bridge span
+
+            var bridgeContainer = new GameObject("TrackBridge");
+            bridgeContainer.transform.SetParent(parent, false);
+
+            var bridgeRoot = new GameObject("JaaninojaArchBridge");
+            bridgeRoot.transform.SetParent(bridgeContainer.transform, false);
+            float refRoadY = Mathf.Min(centerS.Position.y, 0.5f * (entryS.Position.y + exitS.Position.y));
+            Vector3 bridgeCenter = new Vector3(centerS.Position.x, refRoadY, centerS.Position.z);
+            bridgeRoot.transform.position = bridgeCenter - bridgeUp * (deckClearY * scaleY + 0.14f);
+            bridgeRoot.transform.rotation = Quaternion.LookRotation(bridgeFwd, bridgeUp);
+            bridgeRoot.transform.localScale = new Vector3(scaleX, scaleY, scaleZ);
+
+            // CRITICAL: DO NOT reset inst.transform.localRotation or localScale — keep Sketchfab_model's -90 deg X upright transform!
+            var inst = Instantiate(bridgePrefab, bridgeRoot.transform, false);
+            inst.transform.localPosition = Vector3.zero;
+
+            // Strip any mesh colliders from bridge visuals (cars glide smoothly on RoadSurface collider!)
+            // Keep 100% original provided bridge materials & colors untouched!
+            foreach (var col in inst.GetComponentsInChildren<Collider>(true))
+            {
+                if (Application.isPlaying) Destroy(col); else DestroyImmediate(col);
+            }
+            foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
+            {
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                r.receiveShadows = true;
+            }
+
+            // Build a glistening alpine river channel passing cleanly beneath both outer sides of the bridge (never on asphalt!)
+            BuildBridgeAlpineRiver(bridgeContainer.transform, bridgeCenter, bridgeRight, bridgeFwd);
+
+            SetLayerRecursively(bridgeContainer, ResolveSceneryLayer("SceneryBuildings", DefaultBuildingLayer));
+
+            // Reserve bridge & river corridor so no streetlamps, trees, rocks, or cliffs ever clip into the bridge
+            RegisterFootprint(centerS.Position, 34f, SceneryKind.Building);
+            RegisterFootprint(entryS.Position, 26f, SceneryKind.Building);
+            RegisterFootprint(exitS.Position, 26f, SceneryKind.Building);
+        }
+
+        /// <summary>
+        /// Builds a smooth reflective alpine mountain stream running underneath both outer flanks of the bridge
+        /// (strictly outside +/-12.8m road/curb corridor) hugging natural terrain contours with zero floating edges.
+        /// </summary>
+        private void BuildBridgeAlpineRiver(Transform parent, Vector3 bridgeCenter, Vector3 bridgeRight, Vector3 bridgeFwd)
+        {
+            Material waterMat = MaterialLibrary.CreateLit(new Color(0.11f, 0.36f, 0.50f, 1f), 0.12f, 0.94f);
+            Material bankMat = MaterialLibrary.CreateLit(new Color(0.36f, 0.34f, 0.30f, 1f), 0.0f, 0.22f);
+
+            var riverRoot = new GameObject("BridgeAlpineRiver");
+            riverRoot.transform.SetParent(parent, false);
+
+            const int segs = 10;
+            const float startDist = 12.6f;
+            const float maxEndDist = 86f;
+            const float halfStreamW = 13.5f;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                // Clamp river length on this side so it never crosses another loop of the track!
+                float endDist = startDist + 16f;
+                for (float dProbe = startDist + 20f; dProbe <= maxEndDist; dProbe += 6f)
+                {
+                    Vector3 probe = bridgeCenter + bridgeRight * (side * dProbe);
+                    if (IsNearTrack(probe, Spline.RoadWidth * 0.5f + 14f)) break;
+                    endDist = dProbe;
+                }
+
+                var verts = new List<Vector3>();
+                var uvs = new List<Vector2>();
+                var tris = new List<int>();
+
+                // 4 across-stream columns: outer bank (-1.35w), water left (-w), water right (+w), outer bank (+1.35w)
+                float[] wOffsets = { -halfStreamW * 1.25f, -halfStreamW, halfStreamW, halfStreamW * 1.25f };
+                float[] yOffsets = { -0.55f, 0.14f, 0.14f, -0.55f };
+
+                for (int i = 0; i <= segs; i++)
+                {
+                    float frac = i / (float)segs;
+                    float lat = Mathf.Lerp(startDist, endDist, frac);
+                    float meander = Mathf.Sin(frac * Mathf.PI * 1.6f) * 6.5f * side;
+
+                    for (int c = 0; c < 4; c++)
+                    {
+                        Vector3 wp = bridgeCenter
+                                   + bridgeRight * (side * lat)
+                                   + bridgeFwd * (wOffsets[c] + meander);
+                        float ty = GetTerrainHeight(wp.x, wp.z);
+                        // Feather water softly beneath road shoulder right at startDist so zero gap or asphalt overlap occurs
+                        float edgeBlend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((lat - startDist) / 4.5f));
+                        float yOff = Mathf.Lerp(-0.35f, yOffsets[c], edgeBlend);
+                        verts.Add(new Vector3(wp.x, ty + yOff, wp.z));
+                        uvs.Add(new Vector2(c / 3f, frac * 5f));
+                    }
+                }
+
+                for (int i = 0; i < segs; i++)
+                {
+                    int r0 = i * 4;
+                    int r1 = (i + 1) * 4;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        int a = r0 + c;
+                        int b = r0 + c + 1;
+                        int d = r1 + c;
+                        int e = r1 + c + 1;
+                        if (side > 0)
+                        {
+                            tris.Add(a); tris.Add(b); tris.Add(d);
+                            tris.Add(b); tris.Add(e); tris.Add(d);
+                        }
+                        else
+                        {
+                            tris.Add(a); tris.Add(d); tris.Add(b);
+                            tris.Add(b); tris.Add(d); tris.Add(e);
+                        }
+                    }
+                }
+
+                var mesh = new Mesh { name = $"BridgeRiverMesh_{(side > 0 ? "R" : "L")}" };
+                mesh.SetVertices(verts);
+                mesh.SetUVs(0, uvs);
+                mesh.SetTriangles(tris, 0);
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+
+                var go = new GameObject($"RiverChannel_{(side > 0 ? "R" : "L")}");
+                go.transform.SetParent(riverRoot.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = waterMat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = true;
+
+                // Subtle concrete/stone bridge abutment blocks framing each side of the road under the trusses
+                var abut = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                abut.name = $"BridgeAbutment_{(side > 0 ? "R" : "L")}";
+                abut.transform.SetParent(riverRoot.transform, false);
+                Vector3 abutPos = bridgeCenter + bridgeRight * (side * 12.1f);
+                abutPos.y = GetTerrainHeight(abutPos.x, abutPos.z) - 0.6f;
+                abut.transform.position = abutPos;
+                abut.transform.rotation = Quaternion.LookRotation(bridgeFwd, Vector3.up);
+                abut.transform.localScale = new Vector3(1.8f, 2.2f, 24f);
+                var amr = abut.GetComponent<Renderer>();
+                amr.sharedMaterial = bankMat;
+                amr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                amr.receiveShadows = true;
+                DestroyCollider(abut);
+            }
+        }
+
+        /// <summary>
+        /// Places the provided Castle of Loarre landmark prominently RIGHT BESIDE the Mountain Valley race road
+        /// (para aine) on a clear scenic roadside ridge where drivers sweep right past its stone walls & towers.
+        /// Keeps 100% original stone colors untouched!
+        /// </summary>
+        private void BuildHilltopCastle(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject castlePrefab = cfg != null ? cfg.HilltopCastlePrefab : null;
+#if UNITY_EDITOR
+            if (castlePrefab == null)
+                castlePrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Landmarks/castle_of_loarre.glb");
+#endif
+            if (castlePrefab == null) return;
+            EnableInstancingOnPrefab(castlePrefab);
+
+            Bounds rawB = MeasurePrefabBounds(castlePrefab);
+            float rawH = Mathf.Max(1f, rawB.size.y);
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.4f;
+
+            // Try roadside placement at heroic scale (42m -> 36m -> 30m fallback) so the castle is GUARANTEED
+            // to sit prominently right beside the Mountain Valley road with zero road/bridge/grandstand clipping!
+            float[] heightTries = { 42f, 36f, 30f };
+            float chosenScale = 0f;
+            float chosenRadius = 0f;
+            Vector3 chosenPos = Vector3.zero;
+            TrackSample chosenSample = default;
+            bool found = false;
+
+            for (int hi = 0; hi < heightTries.Length && !found; hi++)
+            {
+                float targetH = heightTries[hi];
+                float sc = targetH / rawH;
+                float halfW = rawB.extents.x * sc;
+                float halfD = rawB.extents.z * sc;
+                float castleRadius = Mathf.Sqrt(halfW * halfW + halfD * halfD) * 0.88f;
+
+                float bestScore = float.MinValue;
+                // Scan the entire scenic track (skipping start/finish grandstands) on BOTH left and right roadsides
+                for (int i = 0; i < Spline.SampleCount; i += 6)
+                {
+                    var s = Spline.Samples[i];
+                    if (s.NormalizedT < 0.14f || s.NormalizedT > 0.84f) continue;
+
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        // Place right beside the road verge (~8m clearance from outer curb/rail to castle skirt!)
+                        float latDist = railOuter + castleRadius + 8f;
+                        Vector3 cand = s.Position + s.Right * (side * latDist);
+                        cand.y = 0f;
+
+                        if (IsInStartingGrandstandZone(cand)) continue;
+                        if (IsNearTrack(cand, railOuter + castleRadius + 3.5f)) continue;
+                        if (OverlapsAnyFootprint(cand, castleRadius, extraPadding: 10f)) continue;
+
+                        // Prefer early-to-mid scenic elevated hillside (t ~ 0.22..0.55) so players see it clearly every lap!
+                        float elev = GetTerrainHeight(cand.x, cand.z);
+                        float visibilityBonus = (s.NormalizedT >= 0.18f && s.NormalizedT <= 0.58f) ? 25f : 0f;
+                        // Bonus if castle sits on the outside of a sweeping bend (directly in front of driver sightline!)
+                        float outsideBendBonus = (Mathf.Sign(s.Curvature) == -side && Mathf.Abs(s.Curvature) > 0.004f) ? 18f : 0f;
+                        float score = elev + visibilityBonus + outsideBendBonus;
+
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            chosenPos = cand;
+                            chosenSample = s;
+                            chosenScale = sc;
+                            chosenRadius = castleRadius;
+                            found = true;
+                        }
+                    }
+                }
+            }
+
+            if (!found) return;
+
+            var root = new GameObject("HilltopCastle");
+            root.transform.SetParent(parent, false);
+
+            // CRITICAL: Wrap castle in a parent pivot so Sketchfab_model's -90 deg X & 0.023 native scale stay 100% intact!
+            // Note: 95% of castle_of_loarre's base starts at rawB.min.y + 0.22*rawH (only a narrow corner cliff dips to rawB.min.y),
+            // so anchoring at minY + 0.24*rawH plants the entire fortress base solidly into the hillside with ZERO floating edges!
+            var castlePivot = new GameObject("CastleOfLoarre");
+            castlePivot.transform.SetParent(root.transform, false);
+
+            var inst = Instantiate(castlePrefab, castlePivot.transform, false);
+            float solidBaseY = rawB.min.y + rawH * 0.24f;
+            inst.transform.localPosition = new Vector3(-rawB.center.x, -solidBaseY, -rawB.center.z);
+
+            foreach (var col in inst.GetComponentsInChildren<Collider>(true))
+            {
+                if (Application.isPlaying) Destroy(col); else DestroyImmediate(col);
+            }
+            foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
+            {
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = true;
+            }
+
+            float centerGroundY = GetTerrainHeight(chosenPos.x, chosenPos.z);
+            float minGroundY = GetMinTerrainHeightInFootprint(chosenPos, chosenRadius * 0.70f, chosenRadius * 0.70f);
+            float yPos = Mathf.Max(minGroundY - 2.5f, centerGroundY - 8.5f);
+            castlePivot.transform.position = new Vector3(chosenPos.x, yPos, chosenPos.z);
+            Vector3 lookToRoad = (chosenSample.Position - chosenPos);
+            lookToRoad.y = 0f;
+            castlePivot.transform.rotation = Quaternion.LookRotation(lookToRoad.sqrMagnitude > 1f ? lookToRoad.normalized : Vector3.forward, Vector3.up);
+            castlePivot.transform.localScale = Vector3.one * chosenScale;
+
+            SetLayerRecursively(root, ResolveSceneryLayer("SceneryBuildings", DefaultBuildingLayer));
+            // Reserve footprint BEFORE mountains, cliffs, and trees so nothing overlaps or blocks the roadside castle!
+            RegisterFootprint(chosenPos, chosenRadius + 6f, SceneryKind.Building);
+        }
+
+        private List<BuildingMeshTemplate> ExtractSubMeshTemplates(
+            GameObject prefab,
+            System.Func<string, Bounds, bool> predicate)
+        {
+            var templates = new List<BuildingMeshTemplate>();
+            if (prefab == null) return templates;
+            EnableInstancingOnPrefab(prefab);
+
+            var probeRoot = new GameObject("_SceneryExtractProbe");
+            probeRoot.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            probeRoot.transform.localScale = Vector3.one;
+            // Preserve prefab's native root rotation & scale!
+            var probeInst = Instantiate(prefab, probeRoot.transform, false);
+            probeInst.transform.localPosition = Vector3.zero;
+
+            var filters = probeInst.GetComponentsInChildren<MeshFilter>(true);
+            for (int i = 0; i < filters.Length; i++)
+            {
+                var mf = filters[i];
+                var mr = mf.GetComponent<MeshRenderer>();
+                if (mf.sharedMesh == null || mr == null || mr.sharedMaterials == null || mr.sharedMaterials.Length == 0)
+                    continue;
+
+                // Compute EXACT world bounds via 8-corner localToWorldMatrix (never rely on lazy Frame-0 mr.bounds!)
+                Bounds wb = new Bounds(Vector3.zero, Vector3.zero);
+                bool hasB = false;
+                EncapsulateMeshBounds(mf.sharedMesh.bounds, mf.transform.localToWorldMatrix, ref wb, ref hasB);
+                if (!hasB || wb.size.sqrMagnitude < 0.0001f) continue;
+
+                string nodeName = mf.gameObject.name;
+                if (predicate != null && !predicate(nodeName, wb)) continue;
+
+                templates.Add(new BuildingMeshTemplate
+                {
+                    Mesh = mf.sharedMesh,
+                    Materials = mr.sharedMaterials,
+                    WorldPosition = mf.transform.position,
+                    WorldRotation = mf.transform.rotation,
+                    WorldScale = mf.transform.lossyScale,
+                    WorldBounds = wb
+                });
+            }
+
+            if (Application.isPlaying) Destroy(probeRoot);
+            else DestroyImmediate(probeRoot);
+            return templates;
+        }
+
+        private static GameObject SpawnTemplatePart(
+            BuildingMeshTemplate tpl,
+            Transform parent,
+            string objName,
+            Vector3 targetBasePos,
+            float uniformScale,
+            float yawDeg,
+            bool castShadows,
+            bool receiveShadows)
+        {
+            var pivot = new GameObject(objName);
+            pivot.transform.SetParent(parent, false);
+            pivot.transform.position = Vector3.zero;
+            pivot.transform.rotation = Quaternion.identity;
+            pivot.transform.localScale = Vector3.one;
+
+            var meshGo = new GameObject("Mesh");
+            meshGo.transform.SetParent(pivot.transform, false);
+            meshGo.transform.localPosition = tpl.WorldPosition;
+            meshGo.transform.localRotation = tpl.WorldRotation;
+            meshGo.transform.localScale = tpl.WorldScale;
+
+            var mf = meshGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = tpl.Mesh;
+            var mr = meshGo.AddComponent<MeshRenderer>();
+            // Preserve 100% of original imported materials & colors!
+            mr.sharedMaterials = tpl.Materials;
+            mr.shadowCastingMode = castShadows
+                ? UnityEngine.Rendering.ShadowCastingMode.On
+                : UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = receiveShadows;
+
+            // Measure exact grounded bounds in pure pivot-local space (immune to parent chunk transforms) and center XZ + flush bottom Y = 0!
+            Matrix4x4 localMat = Matrix4x4.TRS(tpl.WorldPosition, tpl.WorldRotation, tpl.WorldScale);
+            Bounds exactB = new Bounds(Vector3.zero, Vector3.zero);
+            bool hasB = false;
+            EncapsulateMeshBounds(tpl.Mesh.bounds, localMat, ref exactB, ref hasB);
+            if (hasB)
+            {
+                meshGo.transform.localPosition = tpl.WorldPosition - new Vector3(exactB.center.x, exactB.min.y, exactB.center.z);
+            }
+
+            pivot.transform.position = targetBasePos;
+            pivot.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
+            pivot.transform.localScale = Vector3.one * uniformScale;
+            return pivot;
+        }
+
+        /// <summary>
+        /// Places individual alpine boulders (rocks_and_stones_pack + stylized_rocks + detailrocks) and
+        /// dramatic cliff faces / rock pillars (rocks_set_3) along Mountain Valley & Hybrid Alpine sectors,
+        /// strictly preserving 100% of original provided rock colors!
+        /// </summary>
+        private void BuildMountainRocksAndCliffs(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject rocksPack = cfg != null ? cfg.RocksAndStonesPackPrefab : null;
+            GameObject cliffsPack = cfg != null ? cfg.RocksCliffsPackPrefab : null;
+            GameObject stylizedRock = cfg != null ? cfg.StylizedRockPrefab : null;
+#if UNITY_EDITOR
+            if (rocksPack == null)
+                rocksPack = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Rocks/rocks_and_stones_pack.glb");
+            if (cliffsPack == null)
+                cliffsPack = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Rocks/rocks_set_3.glb");
+            if (stylizedRock == null)
+                stylizedRock = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Rocks/stylized_rocks.glb");
+#endif
+
+            var boulderTemplates = new List<BuildingMeshTemplate>();
+            var cliffTemplates = new List<BuildingMeshTemplate>();
+
+            boulderTemplates.AddRange(ExtractSubMeshTemplates(rocksPack, (_, b) => b.size.y > 0.5f));
+            boulderTemplates.AddRange(ExtractSubMeshTemplates(stylizedRock, (_, b) => b.size.y > 0.2f));
+
+            if (cliffsPack != null)
+            {
+                // Skip flat 1500m floor_rockground_0; route detailrocks to boulders and cliffs/pillars/arch to cliffs!
+                boulderTemplates.AddRange(ExtractSubMeshTemplates(cliffsPack, (nm, _) =>
+                    nm.ToLowerInvariant().Contains("detailrock")));
+                cliffTemplates.AddRange(ExtractSubMeshTemplates(cliffsPack, (nm, _) =>
+                {
+                    string ln = nm.ToLowerInvariant();
+                    return !ln.Contains("floor") && (ln.Contains("cliff") || ln.Contains("pilar") || ln.Contains("arch"));
+                }));
+            }
+
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+            var rng = new System.Random(2401);
+            int nearLayer = ResolveSceneryLayer("SceneryNear", DefaultNearLayer);
+            int bldgLayer = ResolveSceneryLayer("SceneryBuildings", DefaultBuildingLayer);
+
+            // 1. Towering Alpine Cliffs & Rock Pillars framing dramatic hillsides
+            if (cliffTemplates.Count > 0)
+            {
+                var cliffsRoot = new GameObject("MountainCliffs");
+                cliffsRoot.transform.SetParent(parent, false);
+                var cliffChunks = new Dictionary<Vector2Int, Transform>();
+                int placedCliffs = 0;
+                int targetCliffs = isHybrid ? 7 : 14;
+                float step = Spline.TotalLength / Mathf.Max(1, targetCliffs + 2);
+
+                for (float d = 160f; d < Spline.TotalLength - 120f && placedCliffs < targetCliffs; d += step)
+                {
+                    TrackSample s = Spline.GetSampleAtDistance(d);
+                    if (isHybrid && IsHybridCitySector(s.NormalizedT)) continue;
+
+                    float side = (placedCliffs % 2 == 0) ? 1f : -1f;
+                    var tpl = cliffTemplates[placedCliffs % cliffTemplates.Count];
+                    float rawH = Mathf.Max(1f, tpl.WorldBounds.size.y);
+                    float targetH = Mathf.Lerp(26f, 46f, (float)rng.NextDouble());
+                    float sc = targetH / rawH;
+                    float rawHorizR = Mathf.Max(tpl.WorldBounds.extents.x, tpl.WorldBounds.extents.z);
+                    if (rawHorizR * sc > 30f)
+                    {
+                        sc = 30f / Mathf.Max(0.1f, rawHorizR);
+                        targetH = rawH * sc;
+                    }
+                    float horizR = Mathf.Max(10f, rawHorizR * sc);
+
+                    float lateralOff = Spline.RoadWidth * 0.5f + horizR + Mathf.Lerp(26f, 52f, (float)rng.NextDouble());
+                    Vector3 cand = s.Position + s.Right * (side * lateralOff);
+                    cand.y = 0f;
+
+                    if (IsInStartingGrandstandZone(cand)) continue;
+                    if (IsNearTrack(cand, horizR + 18f)) continue;
+                    if (OverlapsAnyFootprint(cand, horizR, extraPadding: 6f)) continue;
+
+                    float centerGy = GetTerrainHeight(cand.x, cand.z);
+                    float minEdgeGy = GetMinTerrainHeightInFootprint(cand, horizR * 0.78f, horizR * 0.78f);
+                    float gy = Mathf.Max(minEdgeGy - targetH * 0.14f, centerGy - targetH * 0.42f);
+                    Transform chunk = GetOrCreateSpatialChunk(cliffsRoot.transform, cand, cliffChunks, 160f);
+                    SpawnTemplatePart(tpl, chunk, $"Cliff_{placedCliffs}", new Vector3(cand.x, gy, cand.z),
+                        sc, (float)rng.NextDouble() * 360f, castShadows: false, receiveShadows: true);
+                    RegisterFootprint(cand, horizR, SceneryKind.Mountain);
+                    placedCliffs++;
+                }
+
+                SetLayerRecursively(cliffsRoot, bldgLayer);
+                CombineSpatialChunksAtRuntime(cliffChunks);
+            }
+
+            // 2. Natural Roadside & Hillside Boulders / Rock Outcrops
+            if (boulderTemplates.Count > 0)
+            {
+                var rocksRoot = new GameObject("MountainRocks");
+                rocksRoot.transform.SetParent(parent, false);
+                var rockChunks = new Dictionary<Vector2Int, Transform>();
+                int placedRocks = 0;
+                float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.6f;
+                float stepM = isHybrid ? 44f : 34f;
+
+                for (float d = 75f; d < Spline.TotalLength - 65f; d += stepM)
+                {
+                    TrackSample s = Spline.GetSampleAtDistance(d);
+                    if (isHybrid && IsHybridCitySector(s.NormalizedT)) continue;
+
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        if (rng.NextDouble() > 0.68) continue;
+
+                        var tpl = boulderTemplates[rng.Next(boulderTemplates.Count)];
+                        float rawH = Mathf.Max(0.2f, tpl.WorldBounds.size.y);
+                        float targetH = Mathf.Lerp(2.4f, 6.8f, (float)rng.NextDouble());
+                        float sc = targetH / rawH;
+                        float rawRockR = Mathf.Max(tpl.WorldBounds.extents.x, tpl.WorldBounds.extents.z);
+                        if (rawRockR * sc > 6.5f)
+                        {
+                            sc = 6.5f / Mathf.Max(0.1f, rawRockR);
+                            targetH = rawH * sc;
+                        }
+                        float rockR = Mathf.Max(1.6f, rawRockR * sc);
+
+                        float offset = railOuter + rockR + Mathf.Lerp(3.5f, 24f, (float)rng.NextDouble());
+                        Vector3 cand = s.Position + s.Right * (side * offset);
+                        cand.y = 0f;
+
+                        if (IsInStartingGrandstandZone(cand)) continue;
+                        if (IsNearTrack(cand, railOuter + rockR + 1.4f)) continue;
+                        if (OverlapsAnyFootprint(cand, rockR, extraPadding: 2.2f)) continue;
+
+                        float centerGy = GetTerrainHeight(cand.x, cand.z);
+                        float minEdgeGy = GetMinTerrainHeightInFootprint(cand, rockR * 0.78f, rockR * 0.78f);
+                        float gy = Mathf.Max(minEdgeGy - targetH * 0.22f, centerGy - targetH * 0.45f);
+                        Transform chunk = GetOrCreateSpatialChunk(rocksRoot.transform, cand, rockChunks, 140f);
+                        SpawnTemplatePart(tpl, chunk, $"Rock_{placedRocks}", new Vector3(cand.x, gy, cand.z),
+                            sc, (float)rng.NextDouble() * 360f, castShadows: false, receiveShadows: true);
+                        RegisterFootprint(cand, rockR, SceneryKind.Tree);
+                        placedRocks++;
+                    }
+                }
+
+                SetLayerRecursively(rocksRoot, nearLayer);
+                CombineSpatialChunksAtRuntime(rockChunks);
+            }
+        }
+
+        /// <summary>
+        /// Scatters individual 3D grass clumps (all 9 variants) and alpine snowdrop wildflowers (LOD0 only,
+        /// strictly skipping Texture holder preview squares & LOD1!) cleanly along off-track verges.
+        /// Keeps 100% original provided colors untouched!
+        /// </summary>
+        private void BuildRoadsideFoliageAndFlowers(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject grassPack = cfg != null ? cfg.GrassPackPrefab : null;
+            GameObject snowdropPack = cfg != null ? cfg.SnowdropPackPrefab : null;
+#if UNITY_EDITOR
+            if (grassPack == null)
+                grassPack = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Foliage/grass_pack_of_9_vars_lowpoly_game_ready.glb");
+            if (snowdropPack == null)
+                snowdropPack = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Foliage/snowdrop_pack_lowpoly_gameready_lod.glb");
+#endif
+
+            var grassTemplates = ExtractSubMeshTemplates(grassPack, (nm, b) =>
+                !nm.ToLowerInvariant().Contains("holder") && b.size.y > 0.05f);
+            var flowerTemplates = ExtractSubMeshTemplates(snowdropPack, (nm, b) =>
+            {
+                string ln = nm.ToLowerInvariant();
+                return !ln.Contains("holder") && !ln.Contains("lod1") && ln.Contains("snowdrop") && b.size.y > 0.02f;
+            });
+
+            if (grassTemplates.Count == 0 && flowerTemplates.Count == 0) return;
+
+            var foliageRoot = new GameObject("RoadsideFoliage");
+            foliageRoot.transform.SetParent(parent, false);
+            var chunks = new Dictionary<Vector2Int, Transform>();
+            bool isHybrid = (CurrentTheme == TrackTheme.HybridCircuit);
+            var rng = new System.Random(5151);
+
+            float railOuter = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 2.2f;
+            float stepM = isHybrid ? 24f : 16f;
+            int idx = 0;
+
+            for (float d = 48f; d < Spline.TotalLength - 48f; d += stepM)
+            {
+                TrackSample s = Spline.GetSampleAtDistance(d);
+                if (isHybrid && IsHybridCitySector(s.NormalizedT)) continue;
+
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    // Place 1-2 grass clumps or snowdrop clusters cleanly along the natural verge (NEVER on asphalt!)
+                    int tuftCount = (CurrentTheme == TrackTheme.MountainValley) ? 2 : 1;
+                    for (int k = 0; k < tuftCount; k++)
+                    {
+                        float offset = railOuter + 1.2f + (float)rng.NextDouble() * 11.5f;
+                        float jitterF = ((float)rng.NextDouble() - 0.5f) * 8f;
+                        Vector3 cand = s.Position + s.Right * (side * offset) + s.Forward * jitterF;
+                        cand.y = 0f;
+
+                        if (IsNearTrack(cand, railOuter + 0.8f)) continue;
+                        if (IsInStartingGrandstandZone(cand)) continue;
+
+                        bool placeFlower = flowerTemplates.Count > 0 && (grassTemplates.Count == 0 || rng.NextDouble() < 0.28);
+                        var tpl = placeFlower
+                            ? flowerTemplates[rng.Next(flowerTemplates.Count)]
+                            : grassTemplates[rng.Next(grassTemplates.Count)];
+
+                        float rawH = Mathf.Max(0.03f, tpl.WorldBounds.size.y);
+                        float targetH = placeFlower
+                            ? Mathf.Lerp(0.36f, 0.62f, (float)rng.NextDouble())
+                            : Mathf.Lerp(0.55f, 1.12f, (float)rng.NextDouble());
+                        float sc = targetH / rawH;
+
+                        float gy = GetTerrainHeight(cand.x, cand.z) - 0.05f;
+                        Transform chunk = GetOrCreateSpatialChunk(foliageRoot.transform, cand, chunks, 120f);
+                        SpawnTemplatePart(tpl, chunk, $"Foliage_{idx++}", new Vector3(cand.x, gy, cand.z),
+                            sc, (float)rng.NextDouble() * 360f, castShadows: false, receiveShadows: false);
+                    }
+                }
+            }
+
+            SetLayerRecursively(foliageRoot, ResolveSceneryLayer("SceneryNear", DefaultNearLayer));
+            CombineSpatialChunksAtRuntime(chunks);
+        }
+
+        /// <summary>
+        /// Extracts grouped road signs & roadside barrier grills from road_sign_boards_and_grills.glb
+        /// (keeping each post paired cleanly with its own sign board!) and places them along approaches & curves.
+        /// Keeps 100% original textures & colors untouched!
+        /// </summary>
+        private void BuildRoadSignProps(Transform parent)
+        {
+            var cfg = _activeSceneryConfig;
+            GameObject signsPack = cfg != null ? cfg.RoadSignsPackPrefab : null;
+#if UNITY_EDITOR
+            if (signsPack == null)
+                signsPack = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Props/road_sign_boards_and_grills.glb");
+#endif
+            if (signsPack == null) return;
+
+            var allParts = ExtractSubMeshTemplates(signsPack, (_, b) => b.size.y > 0.12f);
+            if (allParts.Count == 0) return;
+
+            // Cluster parts whose horizontal XZ centers are within 0.38m so sign poles stay paired with their sign faces!
+            var groups = new List<List<BuildingMeshTemplate>>();
+            var groupCenters = new List<Vector2>();
+            for (int i = 0; i < allParts.Count; i++)
+            {
+                Vector2 c = new Vector2(allParts[i].WorldBounds.center.x, allParts[i].WorldBounds.center.z);
+                int match = -1;
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    if ((groupCenters[g] - c).sqrMagnitude < 0.38f * 0.38f)
+                    {
+                        match = g;
+                        break;
+                    }
+                }
+                if (match >= 0)
+                {
+                    groups[match].Add(allParts[i]);
+                }
+                else
+                {
+                    groups.Add(new List<BuildingMeshTemplate> { allParts[i] });
+                    groupCenters.Add(c);
+                }
+            }
+
+            var signsRoot = new GameObject("MountainSigns");
+            signsRoot.transform.SetParent(parent, false);
+            var chunks = new Dictionary<Vector2Int, Transform>();
+            float signOffset = Spline.RoadWidth * 0.5f + Spline.CurbWidth + 1.55f;
+            int placed = 0;
+            int cooldown = 0;
+
+            for (int i = 0; i < Spline.SampleCount; i += 4)
+            {
+                if (cooldown > 0) { cooldown--; continue; }
+                TrackSample s = Spline.Samples[i];
+                if (s.NormalizedT < 0.08f || s.NormalizedT > 0.92f) continue;
+                if (Mathf.Abs(s.Curvature) < 0.0068f) continue;
+
+                float side = s.Curvature > 0f ? -1f : 1f; // Outside of bend
+                Vector3 pos = s.Position + s.Right * (side * signOffset);
+                if (OverlapsAnyFootprint(pos, 2.5f)) continue;
+                pos.y = Mathf.Min(pos.y, GetTerrainHeight(pos.x, pos.z)) - 0.08f;
+
+                var grp = groups[placed % groups.Count];
+                Bounds grpBounds = grp[0].WorldBounds;
+                for (int p = 1; p < grp.Count; p++) grpBounds.Encapsulate(grp[p].WorldBounds);
+
+                float rawH = Mathf.Max(0.25f, grpBounds.size.y);
+                float targetH = (grpBounds.size.z > grpBounds.size.y * 1.15f) ? 1.45f : 2.65f; // Grill vs tall sign pole
+                float sc = targetH / rawH;
+                Vector3 grpAnchor = new Vector3(grpBounds.center.x, grpBounds.min.y, grpBounds.center.z);
+
+                Transform chunk = GetOrCreateSpatialChunk(signsRoot.transform, pos, chunks, 140f);
+                var signGo = new GameObject($"RoadSignProp_{placed}");
+                signGo.transform.SetParent(chunk, false);
+                signGo.transform.position = pos;
+                signGo.transform.rotation = Quaternion.LookRotation(-s.Forward, Vector3.up);
+                signGo.transform.localScale = Vector3.one * sc;
+
+                for (int p = 0; p < grp.Count; p++)
+                {
+                    var part = grp[p];
+                    var partGo = new GameObject($"Part_{p}");
+                    partGo.transform.SetParent(signGo.transform, false);
+                    partGo.transform.localPosition = part.WorldPosition - grpAnchor;
+                    partGo.transform.localRotation = part.WorldRotation;
+                    partGo.transform.localScale = part.WorldScale;
+                    partGo.AddComponent<MeshFilter>().sharedMesh = part.Mesh;
+                    var mr = partGo.AddComponent<MeshRenderer>();
+                    mr.sharedMaterials = part.Materials;
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mr.receiveShadows = true;
+                }
+
+                placed++;
+                cooldown = 10;
+            }
+
+            SetLayerRecursively(signsRoot, ResolveSceneryLayer("SceneryNear", DefaultNearLayer));
+            CombineSpatialChunksAtRuntime(chunks);
         }
 
         private struct BuildingMeshTemplate
@@ -2384,8 +3207,11 @@ namespace RacingGame
                     if (IsMountainFootprintClear(pk.pos, rot, w * 0.5f, d * 0.5f, trackClearance) &&
                         !OverlapsAnyFootprint(pk.pos, circumR, extraPadding: 18f))
                     {
-                        Vector3 scale = new Vector3(w / rawW, (pk.height * shrink) / rawH, d / rawD);
-                        float groundY = GetTerrainHeight(pk.pos.x, pk.pos.z) - 8.5f;
+                        float hScaled = pk.height * shrink;
+                        Vector3 scale = new Vector3(w / rawW, hScaled / rawH, d / rawD);
+                        float centerY = GetTerrainHeight(pk.pos.x, pk.pos.z);
+                        float minEdgeY = GetMinTerrainHeightInFootprint(pk.pos, w * 0.45f, d * 0.45f);
+                        float groundY = Mathf.Max(minEdgeY - 5.5f, centerY - hScaled * 0.40f);
                         SpawnGroundedBackgroundModel($"InfieldMountain_{i}", nearRoot, mountainPrefab, rawBounds, pk.pos, rot, scale, groundY);
                         RegisterFootprint(pk.pos, circumR, SceneryKind.Mountain);
                         break;
@@ -2429,7 +3255,9 @@ namespace RacingGame
                         if (OverlapsAnyFootprint(candidate, circumR, extraPadding: 18f)) continue;
 
                         Vector3 scale = new Vector3(footW / rawW, desiredH / rawH, footD / rawD);
-                        float groundY = GetTerrainHeight(candidate.x, candidate.z) - 8.5f;
+                        float centerY = GetTerrainHeight(candidate.x, candidate.z);
+                        float minEdgeY = GetMinTerrainHeightInFootprint(candidate, halfW * 0.90f, halfD * 0.90f);
+                        float groundY = Mathf.Max(minEdgeY - 5.5f, centerY - desiredH * 0.42f);
                         SpawnGroundedBackgroundModel($"RoadsideMountain_{placedCount}", nearRoot, mountainPrefab, rawBounds, candidate, rot, scale, groundY);
                         RegisterFootprint(candidate, circumR, SceneryKind.Mountain);
                         placedCount++;
@@ -2464,10 +3292,27 @@ namespace RacingGame
                 if (OverlapsAnyFootprint(pos, circumR, extraPadding: 28f)) continue;
 
                 Vector3 scale = new Vector3(footW / rawW, desiredH / rawH, footD / rawD);
-                float groundY = GetTerrainHeight(pos.x, pos.z) - 10.0f;
+                float centerY = GetTerrainHeight(pos.x, pos.z);
+                float minEdgeY = GetMinTerrainHeightInFootprint(pos, footW * 0.45f, footD * 0.45f);
+                float groundY = Mathf.Max(minEdgeY - 7.5f, centerY - desiredH * 0.40f);
                 SpawnGroundedBackgroundModel($"MidRangeMountain_{i}", nearRoot, mountainPrefab, rawBounds, pos, rot, scale, groundY);
                 RegisterFootprint(pos, circumR, SceneryKind.Mountain);
             }
+        }
+
+        private float GetMinTerrainHeightInFootprint(Vector3 center, float halfW, float halfD)
+        {
+            float minY = GetTerrainHeight(center.x, center.z);
+            for (int ix = -1; ix <= 1; ix++)
+            {
+                for (int iz = -1; iz <= 1; iz++)
+                {
+                    if (ix == 0 && iz == 0) continue;
+                    float h = GetTerrainHeight(center.x + ix * halfW, center.z + iz * halfD);
+                    if (h < minY) minY = h;
+                }
+            }
+            return minY;
         }
 
         private bool IsMountainFootprintClear(Vector3 center, Quaternion rot, float halfW, float halfD, float trackMargin)

@@ -648,16 +648,17 @@ namespace RacingGame
             int carCount = cars != null ? cars.Length : 0;
             _setupCarBgs = new Image[carCount];
             float cRowW = 736f;
-            float cGap = 12f;
+            float cGap = carCount > 4 ? 8f : 12f;
             float cBtnW = (cRowW - cGap * Mathf.Max(0, carCount - 1)) / Mathf.Max(1, carCount);
             float cStartX = -cRowW * 0.5f + cBtnW * 0.5f;
+            int setupCarFont = carCount > 4 ? 14 : 16;
             for (int i = 0; i < carCount; i++)
             {
                 int carId = i;
                 float x = cStartX + i * (cBtnW + cGap);
                 var btn = CreateButton($"SetupCarBtn_{i}", _setupCard.transform, cars[i].DisplayName,
                     new Vector2(0.5f, 1f), new Vector2(x, -246f), new Vector2(cBtnW, 44f),
-                    new Color(0.18f, 0.22f, 0.30f), 16, () => SelectCarInSetup(carId));
+                    new Color(0.18f, 0.22f, 0.30f), setupCarFont, () => SelectCarInSetup(carId));
                 _setupCarBgs[i] = btn.GetComponent<Image>();
             }
 
@@ -685,7 +686,7 @@ namespace RacingGame
                 float x = cStartX + i * (cBtnW + cGap);
                 var btn = CreateButton($"SetupP2CarBtn_{i}", _setupP2Section.transform, cars[i].DisplayName,
                     new Vector2(0.5f, 1f), new Vector2(x, -46f), new Vector2(cBtnW, 44f),
-                    new Color(0.18f, 0.22f, 0.30f), 16, () => SelectP2CarInSetup(carId));
+                    new Color(0.18f, 0.22f, 0.30f), setupCarFont, () => SelectP2CarInSetup(carId));
                 _setupP2CarBgs[i] = btn.GetComponent<Image>();
             }
 
@@ -1074,14 +1075,15 @@ namespace RacingGame
             StretchFull(_garageBodyContainerRt);
             Transform bodyParent = bodyObj.transform;
 
-            // 4 Car Selector Tabs
+            // Dynamic Car Selector Tabs (scales seamlessly for 4, 5, or more playable cars inside 676px!)
             var catalog = _race.CarCatalog;
             int carCount = catalog != null ? catalog.Length : 0;
             _carTabBgs = new Image[carCount];
-            float tabW = 160f;
-            float tabGap = 12f;
-            float rowWidth = carCount * tabW + Mathf.Max(0, carCount - 1) * tabGap;
+            float rowWidth = 676f;
+            float tabGap = carCount > 4 ? 8f : 12f;
+            float tabW = (rowWidth - tabGap * Mathf.Max(0, carCount - 1)) / Mathf.Max(1, carCount);
             float startX = -rowWidth * 0.5f + tabW * 0.5f;
+            int tabFont = carCount > 4 ? 13 : 15;
 
             for (int i = 0; i < carCount; i++)
             {
@@ -1089,7 +1091,7 @@ namespace RacingGame
                 float x = startX + i * (tabW + tabGap);
                 var btn = CreateButton($"CarTab_{i}", bodyParent, catalog[i].DisplayName,
                     new Vector2(0.5f, 1f), new Vector2(x, -182f), new Vector2(tabW, 38f),
-                    new Color(0.16f, 0.20f, 0.28f), 15, () => PreviewCarInSettings(carId));
+                    new Color(0.16f, 0.20f, 0.28f), tabFont, () => PreviewCarInSettings(carId));
                 _carTabBgs[i] = btn.GetComponent<Image>();
             }
 

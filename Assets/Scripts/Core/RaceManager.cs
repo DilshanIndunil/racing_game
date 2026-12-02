@@ -469,21 +469,52 @@ namespace RacingGame
                 Player2Car = p2Car;
             }
 
-            // Pick 9 AI competitors cycling cleanly across all BMW models in the catalog
+            // Pick 9 AI competitors: dedicate 3 grid slots (front, mid-pack, & near-player) to newly added car models
+            // (e.g. McLaren 720S Spider, keeping 100% original colors!) and fill the remaining 6 slots across the BMW roster.
             var rivalSpecs = new List<CarPhysicsSpec>(aiCompetitorCount);
-            // First pass: prioritize models different from human player(s)
-            for (int i = 0; i < CarCatalog.Length && rivalSpecs.Count < aiCompetitorCount; i++)
+            var newlyAddedSpecs = new List<CarPhysicsSpec>();
+            var classicSpecs = new List<CarPhysicsSpec>();
+            for (int i = 0; i < CarCatalog.Length; i++)
             {
-                if (i == SelectedPlayerCarId) continue;
-                if (IsMultiplayer && i == SelectedPlayer2CarId) continue;
-                rivalSpecs.Add(CarCatalog[i]);
+                if (i >= 4) newlyAddedSpecs.Add(CarCatalog[i]);
+                else classicSpecs.Add(CarCatalog[i]);
             }
-            // Remaining slots: cycle cleanly across the entire BMW roster
-            int cycleCursor = 0;
-            while (rivalSpecs.Count < aiCompetitorCount && CarCatalog.Length > 0)
+
+            // Place 3 newly added supercars at grid slots #1 (front), #5 (mid-pack), and #8 (right ahead of player!)
+            int newCarSlotsTarget = newlyAddedSpecs.Count > 0 ? 3 : 0;
+            int newCursor = 0;
+            int classicCursor = 0;
+            // Prioritize classic cars different from the player's current car first
+            var orderedClassic = new List<CarPhysicsSpec>(classicSpecs.Count);
+            for (int i = 0; i < classicSpecs.Count; i++)
             {
-                rivalSpecs.Add(CarCatalog[cycleCursor % CarCatalog.Length]);
-                cycleCursor++;
+                int cid = classicSpecs[i].CatalogId;
+                if (cid != SelectedPlayerCarId && (!IsMultiplayer || cid != SelectedPlayer2CarId))
+                    orderedClassic.Add(classicSpecs[i]);
+            }
+            for (int i = 0; i < classicSpecs.Count; i++)
+            {
+                if (!orderedClassic.Contains(classicSpecs[i]))
+                    orderedClassic.Add(classicSpecs[i]);
+            }
+
+            for (int slot = 0; slot < aiCompetitorCount; slot++)
+            {
+                bool assignNewCar = newCarSlotsTarget > 0 && (slot == 0 || slot == 4 || slot == 7);
+                if (assignNewCar)
+                {
+                    rivalSpecs.Add(newlyAddedSpecs[newCursor % newlyAddedSpecs.Count]);
+                    newCursor++;
+                }
+                else if (orderedClassic.Count > 0)
+                {
+                    rivalSpecs.Add(orderedClassic[classicCursor % orderedClassic.Count]);
+                    classicCursor++;
+                }
+                else if (CarCatalog.Length > 0)
+                {
+                    rivalSpecs.Add(CarCatalog[slot % CarCatalog.Length]);
+                }
             }
 
             // Spawn all 9 AI rivals ahead of the human player(s) on the staggered 2-wide F1 starting grid

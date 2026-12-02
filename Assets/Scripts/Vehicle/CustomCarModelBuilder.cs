@@ -51,11 +51,10 @@ namespace RacingGame
             fitPivot.localRotation = Quaternion.identity;
             fitPivot.localScale = Vector3.one;
 
-            var instance = Object.Instantiate(modelPrefab, fitPivot);
+            // CRITICAL: Preserve modelPrefab's native root rotation & scale (glTFast Sketchfab_model -90 deg X & scale)!
+            var instance = Object.Instantiate(modelPrefab, fitPivot, false);
             instance.name = modelPrefab.name;
             instance.transform.localPosition = Vector3.zero;
-            instance.transform.localRotation = Quaternion.identity;
-            instance.transform.localScale = Vector3.one;
 
             // Strip unwanted components exported from Blender/Sketchfab FBX
             StripUnwantedComponents(instance);
@@ -69,23 +68,30 @@ namespace RacingGame
                 return CarMeshBuilder.BuildCarVisuals(root, new Color(0.9f, 0.13f, 0.18f), Color.white);
             }
 
-            // 1. Align longest horizontal axis along Z
+            // 0. Upright safety guard: if any imported car still stands vertically on its nose/tail, lay it flat!
             Bounds b = ComputeExactLocalBounds(bodyRoot, renderers);
+            if (b.size.y > Mathf.Max(b.size.x, b.size.z) * 1.25f)
+            {
+                fitPivot.localRotation = Quaternion.Euler(-90f, 0f, 0f);
+                b = ComputeExactLocalBounds(bodyRoot, renderers);
+            }
+
+            // 1. Align longest horizontal axis along Z
             if (b.size.x > b.size.z * 1.15f)
             {
-                fitPivot.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                fitPivot.localRotation = Quaternion.Euler(0f, 90f, 0f) * fitPivot.localRotation;
                 b = ComputeExactLocalBounds(bodyRoot, renderers);
             }
 
             // 2. Detect Front vs Rear so nose faces +Z
             if (ShouldFlip180(bodyRoot, renderers, b))
             {
-                fitPivot.localRotation = fitPivot.localRotation * Quaternion.Euler(0f, 180f, 0f);
+                fitPivot.localRotation = Quaternion.Euler(0f, 180f, 0f) * fitPivot.localRotation;
             }
 
             if (Mathf.Abs(extraYawOffset) > 0.01f)
             {
-                fitPivot.localRotation = fitPivot.localRotation * Quaternion.Euler(0f, extraYawOffset, 0f);
+                fitPivot.localRotation = Quaternion.Euler(0f, extraYawOffset, 0f) * fitPivot.localRotation;
             }
 
             // 3. Uniform scale to target car length
@@ -323,8 +329,18 @@ namespace RacingGame
                     {
                         if (mats[m] == null) continue;
                         string matName = mats[m].name.ToLowerInvariant();
-                        if (matName.Contains("red_light") || matName == "red_glass") { isRear = true; break; }
-                        if (matName == "lightt" || matName.Contains("headlight")) { isFront = true; break; }
+                        if (matName.Contains("red_light") || matName == "red_glass" ||
+                            matName.Contains("red_car_light") || matName.Contains("taillight") || matName.Contains("tail_light"))
+                        {
+                            isRear = true;
+                            break;
+                        }
+                        if (matName == "lightt" || matName.Contains("headlight") ||
+                            matName.Contains("bulb_emmision") || matName.Contains("bulb_emission"))
+                        {
+                            isFront = true;
+                            break;
+                        }
                     }
                 }
 
@@ -366,7 +382,16 @@ namespace RacingGame
             if (t.parent != null)
             {
                 string p = t.parent.name.ToLowerInvariant();
-                if (p != "modelfitpivot" && p != "visualbody")
+                bool isGenericContainer =
+                    p == "modelfitpivot" ||
+                    p == "visualbody" ||
+                    p == "rootnode" ||
+                    p == "root" ||
+                    p.Contains("sketchfab") ||
+                    p.Contains("materialmerger") ||
+                    p.Contains(".cleaner.") ||
+                    p.Contains("gltf_sceneroot");
+                if (!isGenericContainer)
                     n = p + " " + n;
             }
             return n;
@@ -920,15 +945,6 @@ namespace RacingGame
                 CarMeshBuilder.ConfigureSmokeParticleSystem(ps, smokeMat);
                 refs.DriftSmokeParticles[i] = ps;
             }
-
-            // Metallic spark burst system positioned dynamically at wall/car collision contact points!
-            Material sparkMat = MaterialLibrary.CreateExhaustFlameMaterial(new Color(1.0f, 0.85f, 0.35f, 1f));
-            var sparkGo = new GameObject("CollisionSparks");
-            sparkGo.transform.SetParent(root, false);
-            sparkGo.transform.localPosition = new Vector3(0f, 0.45f, 0f);
-            var sparkPs = sparkGo.AddComponent<ParticleSystem>();
-            CarMeshBuilder.ConfigureSparkParticleSystem(sparkPs, sparkMat);
-            refs.CollisionSparks = sparkPs;
         }
 
         private static void AttachContactShadow(Transform root, Bounds carBounds)

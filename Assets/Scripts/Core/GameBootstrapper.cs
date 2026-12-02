@@ -129,10 +129,10 @@ namespace RacingGame
             RenderSettings.fogEndDistance = 2400f;
 
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.52f, 0.64f, 0.84f);
-            RenderSettings.ambientEquatorColor = new Color(0.42f, 0.44f, 0.48f);
-            RenderSettings.ambientGroundColor = new Color(0.16f, 0.17f, 0.19f);
-            RenderSettings.reflectionIntensity = 1.35f;
+            RenderSettings.ambientSkyColor = new Color(0.68f, 0.75f, 0.85f);
+            RenderSettings.ambientEquatorColor = new Color(0.62f, 0.64f, 0.66f);
+            RenderSettings.ambientGroundColor = new Color(0.38f, 0.40f, 0.38f);
+            RenderSettings.reflectionIntensity = 1.25f;
 
             Light sun = null;
             var lights = FindObjectsByType<Light>();
@@ -152,12 +152,12 @@ namespace RacingGame
                 sun.type = LightType.Directional;
             }
 
-            // Dramatic low-angle golden afternoon sun creates razor-sharp highlights across BMW body lines
-            sun.transform.rotation = Quaternion.Euler(34f, 136f, 0f);
-            sun.color = new Color(1.0f, 0.93f, 0.82f);
-            sun.intensity = 2.05f;
+            // Clean neutral daylight sun preserves exact original colors of every provided 3D model
+            sun.transform.rotation = Quaternion.Euler(48f, 136f, 0f);
+            sun.color = new Color(1.00f, 0.99f, 0.98f);
+            sun.intensity = 1.95f;
             sun.shadows = LightShadows.Soft;
-            sun.shadowStrength = 0.86f;
+            sun.shadowStrength = 0.72f;
             RenderSettings.sun = sun;
 
             // Procedural clear skybox with crisp sun disk for glossy Clear-Coat reflections
@@ -187,21 +187,21 @@ namespace RacingGame
 
             var profile = ScriptableObject.CreateInstance<VolumeProfile>();
 
-            // ACES Filmic Tonemapping — realistic metallic highlights & deep car paint contrast
+            // Neutral Tonemapping — preserves 100% faithful authored colors of all provided 3D models (zero ACES red->orange hue shift or dark crush!)
             var tone = profile.Add<Tonemapping>(true);
-            tone.mode.Override(TonemappingMode.ACES);
+            tone.mode.Override(TonemappingMode.Neutral);
 
-            // Subtle HDR Bloom — makes BMW DRL headlights, crimson laser taillights, chrome glints & nitro glow!
+            // Subtle HDR Bloom — keeps headlights, taillights & nitro glowing cleanly without washing out albedo
             var bloom = profile.Add<Bloom>(true);
-            bloom.threshold.Override(1.02f);
-            bloom.intensity.Override(0.42f);
-            bloom.scatter.Override(0.64f);
+            bloom.threshold.Override(1.10f);
+            bloom.intensity.Override(0.32f);
+            bloom.scatter.Override(0.60f);
 
-            // Rich automotive color grading
+            // Faithful true-color grading (0 artificial contrast crush & 0 saturation shift)
             var colorAdj = profile.Add<ColorAdjustments>(true);
-            colorAdj.postExposure.Override(0.06f);
-            colorAdj.contrast.Override(14f);
-            colorAdj.saturation.Override(11f);
+            colorAdj.postExposure.Override(0.14f);
+            colorAdj.contrast.Override(0f);
+            colorAdj.saturation.Override(0f);
 
             // Subtle cinematic edge vignette
             var vig = profile.Add<Vignette>(true);
@@ -241,7 +241,6 @@ namespace RacingGame
             distances[bldgLayer] = 1450f;
 
             cam.layerCullDistances = distances;
-            cam.layerCullSpherical = true;
         }
     }
 }

@@ -147,7 +147,6 @@ namespace RacingGame
             cull[treeLayer] = 180f;
             cull[bldgLayer] = 280f;
             cam.layerCullDistances = cull;
-            cam.layerCullSpherical = true;
 
             // Strip heavy URP passes (no post-processing, no shadows, no opaque/depth copy!)
             var urp = cam.GetUniversalAdditionalCameraData();

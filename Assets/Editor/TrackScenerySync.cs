@@ -13,6 +13,15 @@ namespace RacingGame.Editor
     public static class TrackScenerySync
     {
         private const string TreeFbxPath = "Assets/Models/Trees/Tree.fbx";
+        private const string ConiferTreeGlbPath = "Assets/Models/Trees/conifer_tree_high-poly.glb";
+        private const string BridgeGlbPath = "Assets/Models/Bridge/jaaninoja_bridge_in_turku_kurala_finland.glb";
+        private const string CastleGlbPath = "Assets/Models/Landmarks/castle_of_loarre.glb";
+        private const string RocksPackGlbPath = "Assets/Models/Rocks/rocks_and_stones_pack.glb";
+        private const string RocksCliffsGlbPath = "Assets/Models/Rocks/rocks_set_3.glb";
+        private const string StylizedRockGlbPath = "Assets/Models/Rocks/stylized_rocks.glb";
+        private const string GrassPackGlbPath = "Assets/Models/Foliage/grass_pack_of_9_vars_lowpoly_game_ready.glb";
+        private const string SnowdropPackGlbPath = "Assets/Models/Foliage/snowdrop_pack_lowpoly_gameready_lod.glb";
+        private const string RoadSignsGlbPath = "Assets/Models/Props/road_sign_boards_and_grills.glb";
         private const string MountainGlbPath = "Assets/Models/Background/mountain_range_01.glb";
         private const string NewYorkGlbPath = "Assets/Models/Background/new_york_buildings.glb";
         private const string LowPolyCityGlbPath = "Assets/Models/Background/super_low-poly_background_buildings.glb";
@@ -141,9 +150,9 @@ namespace RacingGame.Editor
 
             // Sync 3 per-track configs so Unity ONLY loads models used by the selected track!
             bool anyChanged = false;
-            anyChanged |= SyncSingleTrackConfig(MountainConfigPath, includeTrees: true, includeMountains: true, includeBuildings: false);
-            anyChanged |= SyncSingleTrackConfig(CityConfigPath, includeTrees: false, includeMountains: false, includeBuildings: true);
-            anyChanged |= SyncSingleTrackConfig(HybridConfigPath, includeTrees: true, includeMountains: true, includeBuildings: true);
+            anyChanged |= SyncSingleTrackConfig(MountainConfigPath, includeTrees: true, includeMountains: true, includeBuildings: false, includeMountainExtras: true, includeCastle: true);
+            anyChanged |= SyncSingleTrackConfig(CityConfigPath, includeTrees: false, includeMountains: false, includeBuildings: true, includeMountainExtras: false, includeCastle: false);
+            anyChanged |= SyncSingleTrackConfig(HybridConfigPath, includeTrees: true, includeMountains: true, includeBuildings: true, includeMountainExtras: true, includeCastle: false);
 
             // Remove old monolithic config if present so all ~380MB of models are never loaded together
             if (AssetDatabase.LoadAssetAtPath<TrackSceneryConfig>(LegacyConfigAssetPath) != null)
@@ -159,7 +168,13 @@ namespace RacingGame.Editor
             }
         }
 
-        private static bool SyncSingleTrackConfig(string assetPath, bool includeTrees, bool includeMountains, bool includeBuildings)
+        private static bool SyncSingleTrackConfig(
+            string assetPath,
+            bool includeTrees,
+            bool includeMountains,
+            bool includeBuildings,
+            bool includeMountainExtras,
+            bool includeCastle)
         {
             var config = AssetDatabase.LoadAssetAtPath<TrackSceneryConfig>(assetPath);
             bool created = false;
@@ -187,6 +202,15 @@ namespace RacingGame.Editor
 
             // Assign ONLY the prefabs used by this track; clear unused ones so they never load into memory!
             dirty |= SyncPrefabSlot(ref config.TreeModelPrefab, includeTrees ? TreeFbxPath : null);
+            dirty |= SyncPrefabSlot(ref config.ConiferTreePrefab, includeTrees ? ConiferTreeGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.TrackBridgePrefab, includeMountainExtras ? BridgeGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.HilltopCastlePrefab, includeCastle ? CastleGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.RocksAndStonesPackPrefab, includeMountainExtras ? RocksPackGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.RocksCliffsPackPrefab, includeMountainExtras ? RocksCliffsGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.StylizedRockPrefab, includeMountainExtras ? StylizedRockGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.GrassPackPrefab, includeMountainExtras ? GrassPackGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.SnowdropPackPrefab, includeMountainExtras ? SnowdropPackGlbPath : null);
+            dirty |= SyncPrefabSlot(ref config.RoadSignsPackPrefab, RoadSignsGlbPath);
             dirty |= SyncPrefabSlot(ref config.MountainRangePrefab, includeMountains ? MountainGlbPath : null);
             dirty |= SyncPrefabSlot(ref config.NewYorkBuildingsPrefab, includeBuildings ? NewYorkGlbPath : null);
             dirty |= SyncPrefabSlot(ref config.LowPolyBuildingsPrefab, includeBuildings ? LowPolyCityGlbPath : null);

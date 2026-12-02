@@ -388,36 +388,36 @@ namespace RacingGame
             SunsetFactor = Mathf.Clamp01(wSunset);
             CurrentPhase = PhaseFromCycle(c);
 
-            // Sun / Moon directional orientation & color
-            float pitch = wDay * 36f + wSunset * 10f + wNight * 38f;
+            // Sun / Moon directional orientation & neutral-faithful daylight color (zero amber wash over provided models!)
+            float pitch = wDay * 48f + wSunset * 12f + wNight * 38f;
             float yaw = 136f + c * 95f;
             if (_sun != null)
             {
                 _sun.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
                 _sun.color =
-                    new Color(1.00f, 0.94f, 0.84f) * wDay +
-                    new Color(1.00f, 0.54f, 0.26f) * wSunset +
+                    new Color(1.00f, 0.99f, 0.98f) * wDay +
+                    new Color(1.00f, 0.62f, 0.36f) * wSunset +
                     new Color(0.54f, 0.68f, 1.00f) * wNight;
-                _sun.intensity = wDay * 2.05f + wSunset * 1.55f + wNight * 0.68f;
-                _sun.shadowStrength = wDay * 0.86f + wSunset * 0.82f + wNight * 0.62f;
+                _sun.intensity = wDay * 1.95f + wSunset * 1.55f + wNight * 0.68f;
+                _sun.shadowStrength = wDay * 0.72f + wSunset * 0.74f + wNight * 0.58f;
             }
 
-            // Ambient trilight
+            // Ambient trilight — bright natural outdoor bounce keeps foliage greens, wood & stone true to source
             RenderSettings.ambientMode = AmbientMode.Trilight;
             RenderSettings.ambientSkyColor =
-                new Color(0.52f, 0.64f, 0.84f) * wDay +
-                new Color(0.50f, 0.30f, 0.38f) * wSunset +
+                new Color(0.68f, 0.75f, 0.85f) * wDay +
+                new Color(0.56f, 0.36f, 0.42f) * wSunset +
                 new Color(0.19f, 0.25f, 0.42f) * wNight;
             RenderSettings.ambientEquatorColor =
-                new Color(0.42f, 0.44f, 0.48f) * wDay +
-                new Color(0.46f, 0.26f, 0.24f) * wSunset +
+                new Color(0.62f, 0.64f, 0.66f) * wDay +
+                new Color(0.50f, 0.34f, 0.32f) * wSunset +
                 new Color(0.13f, 0.16f, 0.26f) * wNight;
             RenderSettings.ambientGroundColor =
-                new Color(0.16f, 0.17f, 0.19f) * wDay +
-                new Color(0.14f, 0.10f, 0.12f) * wSunset +
-                new Color(0.06f, 0.07f, 0.12f) * wNight;
+                new Color(0.38f, 0.40f, 0.38f) * wDay +
+                new Color(0.20f, 0.16f, 0.17f) * wSunset +
+                new Color(0.08f, 0.09f, 0.14f) * wNight;
 
-            RenderSettings.reflectionIntensity = wDay * 1.35f + wSunset * 1.25f + wNight * 0.95f;
+            RenderSettings.reflectionIntensity = wDay * 1.25f + wSunset * 1.18f + wNight * 0.95f;
 
             // Fog scales cleanly to circuit distance so expanded mountains & skyline stay crisp
             RenderSettings.fog = true;

@@ -260,12 +260,12 @@ namespace RacingGame
 
         private void HandleImpact(float intensity)
         {
-            _shakeAmount = Mathf.Max(_shakeAmount, intensity * 0.65f);
+            // Screen shake on collision disabled for smooth, steady driving view
         }
 
         private void HandleBoostPad()
         {
-            _shakeAmount = Mathf.Max(_shakeAmount, 0.28f);
+            // Screen shake disabled for steady camera view
         }
 
         private void LateUpdate()
@@ -413,19 +413,8 @@ namespace RacingGame
                 float cockpitFreeYaw = Mathf.Clamp(_freeLookYaw, -72f, 72f) * _freeLookBlend;
                 float cockpitFreePitch = Mathf.Clamp(_freeLookPitch, -14f, 24f) * _freeLookBlend;
 
-                // Subtle high-speed / curb / off-track chassis micro-vibration inside the cabin
-                float rumble = Target.SurfaceRumbleAmount;
-                float speedBuzz = Target.IsGrounded ? Mathf.Clamp01((Target.SpeedKmh - 140f) / 180f) * 0.0022f : 0f;
-                float vibAmp = speedBuzz + rumble * 0.0095f;
-                Vector3 microVib = Vector3.zero;
-                if (vibAmp > 0.0002f && Target.CurrentSpeed > 4f)
-                {
-                    float t = Time.time * 42f;
-                    microVib = new Vector3(Mathf.Sin(t * 1.3f) * vibAmp * 0.6f, Mathf.Cos(t * 1.9f) * vibAmp, 0f);
-                }
-
                 Transform bodyRef = Target.VisualBodyTransform != null ? Target.VisualBodyTransform : Target.transform;
-                transform.position = eyePos + bodyRef.TransformVector(_cockpitGOffset + microVib);
+                transform.position = eyePos + bodyRef.TransformVector(_cockpitGOffset);
                 if (_shakeAmount > 0.001f)
                 {
                     transform.position += Random.insideUnitSphere * (_shakeAmount * 0.25f);
